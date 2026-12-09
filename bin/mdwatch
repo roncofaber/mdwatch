@@ -17,21 +17,23 @@
 #   mdwatch remove                      remove cron/timer (state is kept)
 #   mdwatch version
 #
-# Events: SUBMITTED STARTED REQUEUED PENDING_TOO_LONG NEAR_TIMEOUT STALLED SLOW, then one terminal state:
+# Events: SUBMITTED STARTED REQUEUED PENDING_TOO_LONG DEPENDENCY_NEVER_SATISFIED NEAR_TIMEOUT STALLED SLOW,
+# then one terminal state:
 # FINISHED FAILED TIMEOUT CANCELLED OUT_OF_MEMORY NODE_FAIL PREEMPTED BOOT_FAIL DEADLINE.
 #
 # Per-job options go in the job comment: sbatch --comment=mdwatch:stall=30,notify=high
 #   off           ignore the job entirely         notify=off|high  ntfy policy
 #   stall=MIN     STALLED when no output for MIN  watch=PATH       extra path to check for activity
 #   walltime_warn=PCT|off  NEAR_TIMEOUT threshold for this job
-#   pend_warn=HOURS        PENDING_TOO_LONG after HOURS pending, not counting Dependency/BeginTime waits
+#   pend_warn=DUR|PCT%[:MIN[:MAX]]|off  PENDING_TOO_LONG after DUR (N hours, Nh or Nm) or PCT % of the
+#                          time limit pending, not counting Dependency/BeginTime waits
 #   rate=STEPS_PER_S       SLOW when the newest LAMMPS log advances more than MDWATCH_RATE_DROP % slower
 #   lammps                 add LAMMPS load-imbalance figures to the terminal event (implied by rate=)
 #   any other key=value is passed to hooks in the "tags" field (e.g. agent=off)
 
 set -euo pipefail
 
-VERSION="0.5.1"
+VERSION="0.6.0"
 
 MDWATCH_STATE_DIR="${MDWATCH_STATE_DIR:-$HOME/.local/state/mdwatch}"
 MDWATCH_CONFIG="${MDWATCH_CONFIG:-$HOME/.config/mdwatch/config.env}"
@@ -53,7 +55,8 @@ load_config() {
     MDWATCH_CLUSTERS="${MDWATCH_CLUSTERS:-}"
     MDWATCH_NTFY_TOPIC="${MDWATCH_NTFY_TOPIC:-}"
     MDWATCH_NTFY_URL="${MDWATCH_NTFY_URL:-https://ntfy.sh}"
-    MDWATCH_NTFY_STATES="${MDWATCH_NTFY_STATES:-STARTED REQUEUED PENDING_TOO_LONG NEAR_TIMEOUT STALLED SLOW $TERMINAL_EVENTS}"
+    MDWATCH_NTFY_STATES="${MDWATCH_NTFY_STATES:-STARTED REQUEUED PENDING_TOO_LONG DEPENDENCY_NEVER_SATISFIED NEAR_TIMEOUT STALLED SLOW $TERMINAL_EVENTS}"
+    MDWATCH_PEND_WARN="${MDWATCH_PEND_WARN:-}"
     MDWATCH_WALLTIME_WARN="${MDWATCH_WALLTIME_WARN:-90}"
     MDWATCH_STALL_MINUTES="${MDWATCH_STALL_MINUTES:-0}"
     MDWATCH_STALL_DEPTH="${MDWATCH_STALL_DEPTH:-4}"
@@ -372,13 +375,56 @@ check_rate() {
     fi
 }
 
-# PENDING_TOO_LONG once per pending spell for jobs tagged pend_warn=HOURS; waits on a dependency or
-# --begin do not count, so a chained segment's clock starts when it becomes eligible
+# the timer's stderr is often unreadable (journal), so warnings also go to a file that status shows
+warn_once() {
+    echo "mdwatch: $1" >&2
+    printf '%s %s\n' "$(date -d "@$NOW" +%FT%T)" "$1" >> "$MDWATCH_STATE_DIR/warnings.log"
+}
+
+# seconds of a pend_warn duration: N (hours), Nh or Nm
+duration_seconds() {
+    [[ "$1" =~ ^([0-9]+)([hm]?)$ ]] || return 1
+    local n=$(( 10#${BASH_REMATCH[1]} ))
+    [[ "${BASH_REMATCH[2]}" == m ]] && echo $(( n * 60 )) || echo $(( n * 3600 ))
+}
+
+# seconds of a pend_warn value for a job with time limit LIMIT: DUR, or PCT% of the limit clamped to [MIN, MAX]
+pend_warn_seconds() {
+    local v="$1" limit="$2" pct lo="" hi="" secs
+    if [[ "$v" =~ ^([0-9]+)%(:([0-9]+[hm]?))?(:([0-9]+[hm]?))?$ ]]; then
+        pct=$(( 10#${BASH_REMATCH[1]} ))
+        [[ -n "${BASH_REMATCH[3]}" ]] && lo=$(duration_seconds "${BASH_REMATCH[3]}")
+        [[ -n "${BASH_REMATCH[5]}" ]] && hi=$(duration_seconds "${BASH_REMATCH[5]}")
+        secs=$(( $(to_seconds "$limit") * pct / 100 ))
+        [[ -n "$lo" ]] && (( secs < lo )) && secs=$lo
+        [[ -n "$hi" ]] && (( secs > hi )) && secs=$hi
+        echo "$secs"
+    else
+        duration_seconds "$v"
+    fi
+}
+
+# DEPENDENCY_NEVER_SATISFIED once per pending spell for every job; PENDING_TOO_LONG once per pending
+# spell after pend_warn (or MDWATCH_PEND_WARN); waits on a dependency or --begin do not count, so a
+# chained segment's clock starts when it becomes eligible
 check_pending() {
     local jobid="$1" name="$2" reason="$3" submitted="$4" limit="$5" workdir="$6" prev="$7"
-    local tags="${K_TAGS[$jobid]:-}" flags="${K_FLAGS[$jobid]:-}" hours since waited
-    hours=$(tag_value "$tags" pend_warn)
-    [[ "$hours" =~ ^[0-9]+$ ]] && (( hours > 0 )) || return 0
+    local tags="${K_TAGS[$jobid]:-}" flags="${K_FLAGS[$jobid]:-}" warn secs since waited
+    if [[ "$reason" == DependencyNeverSatisfied* ]] && ! has_flag "$flags" depnever; then
+        fire "$(emit_event "$jobid" "$name" DEPENDENCY_NEVER_SATISFIED reason "$reason" \
+            submitted "$submitted" timelimit "$limit" workdir "$workdir" tags "$tags")" DEPENDENCY_NEVER_SATISFIED
+        queue_notify "$jobid" "$name" DEPENDENCY_NEVER_SATISFIED "its dependency can never be met" "$tags"
+        flags=$(add_flag "$flags" depnever); K_FLAGS[$jobid]=$flags
+    fi
+    warn=$(tag_value "$tags" pend_warn)
+    warn=${warn:-$MDWATCH_PEND_WARN}
+    [[ -n "$warn" && "$warn" != off ]] || return 0
+    if ! secs=$(pend_warn_seconds "$warn" "$limit"); then
+        has_flag "$flags" badpend || warn_once "job $jobid: invalid pend_warn=$warn (use N, Nh, Nm or PCT%[:MIN[:MAX]])"
+        K_FLAGS[$jobid]=$(add_flag "$flags" badpend)
+        return 0
+    fi
+    (( secs > 0 )) || return 0
     case "$reason" in
         Dependency|BeginTime) K_PEND[$jobid]=""; return 0 ;;
     esac
@@ -388,11 +434,11 @@ check_pending() {
         [[ -z "$prev" ]] && since=$(date -d "$submitted" +%s 2>/dev/null || echo "$NOW")
         K_PEND[$jobid]=$since
     fi
-    (( NOW - since >= hours * 3600 )) && ! has_flag "$flags" pend || return 0
-    waited=$(( (NOW - since) / 3600 ))
-    fire "$(emit_event "$jobid" "$name" PENDING_TOO_LONG reason "$reason" pending_hours "$waited" \
-        submitted "$submitted" timelimit "$limit" workdir "$workdir" tags "$tags")" PENDING_TOO_LONG
-    queue_notify "$jobid" "$name" PENDING_TOO_LONG "pending ${waited} h: ${reason%%,*}" "$tags"
+    (( NOW - since >= secs )) && ! has_flag "$flags" pend || return 0
+    waited=$(( (NOW - since) / 60 ))
+    fire "$(emit_event "$jobid" "$name" PENDING_TOO_LONG reason "$reason" pending_hours "$(( waited / 60 ))" \
+        pending_minutes "$waited" submitted "$submitted" timelimit "$limit" workdir "$workdir" tags "$tags")" PENDING_TOO_LONG
+    queue_notify "$jobid" "$name" PENDING_TOO_LONG "pending $(( waited / 60 ))h$(( waited % 60 ))m: ${reason%%,*}" "$tags"
     K_FLAGS[$jobid]=$(add_flag "$flags" pend)
 }
 
@@ -491,13 +537,17 @@ cmd_watch() {
     local last_poll_file="$MDWATCH_STATE_DIR/last_poll" since args
     since=$(date -d '-10 min' +"%FT%T")
     [[ -s "$last_poll_file" ]] && since=$(cat "$last_poll_file")
-    date -d "@$NOW" +"%FT%T" > "$last_poll_file"
     mapfile -t args < <(cluster_args)
+    local recent
+    # a failed sacct keeps the window, so the next pass still catches the short jobs it missed
+    if recent=$(sacct ${args[@]+"${args[@]}"} -S "$since" -E now -u "$MDWATCH_USER" -X -n --parsable2 -o JobID,State 2>/dev/null); then
+        date -d "@$NOW" +"%FT%T" > "$last_poll_file"
+    fi
     while IFS='|' read -r j state; do
         [[ "$j" =~ ^[0-9]+(_[0-9]+)?$ ]] || continue
         [[ -n "${SEEN[$j]:-}" || -n "${K_STATE[$j]:-}" ]] && continue
         is_running_state "${state%% *}" || gone+="${gone:+,}$j"
-    done < <(sacct ${args[@]+"${args[@]}"} -S "$since" -E now -u "$MDWATCH_USER" -X -n --parsable2 -o JobID,State 2>/dev/null || true)
+    done <<< "${recent:-}"
     finish_jobs "$gone"
 
     flush_notify
@@ -598,6 +648,10 @@ cmd_status() {
     else
         echo "  scheduler:   $mech"
     fi
+    if [[ -s "$MDWATCH_STATE_DIR/warnings.log" ]]; then
+        echo "  warnings (last 5 of $MDWATCH_STATE_DIR/warnings.log):"
+        tail -n 5 "$MDWATCH_STATE_DIR/warnings.log" | sed 's/^/    /'
+    fi
 }
 
 install_systemd_timer() {
@@ -649,8 +703,9 @@ cmd_install() {
 # MDWATCH_CLUSTERS=            # squeue/sacct -M value; empty = local cluster
 # MDWATCH_NTFY_TOPIC=          # ntfy topic for push notifications; pick an unguessable name
 # MDWATCH_NTFY_URL=https://ntfy.sh
-# MDWATCH_NTFY_STATES="STARTED REQUEUED PENDING_TOO_LONG NEAR_TIMEOUT STALLED SLOW FINISHED FAILED TIMEOUT CANCELLED OUT_OF_MEMORY NODE_FAIL PREEMPTED BOOT_FAIL DEADLINE"
+# MDWATCH_NTFY_STATES="STARTED REQUEUED PENDING_TOO_LONG DEPENDENCY_NEVER_SATISFIED NEAR_TIMEOUT STALLED SLOW FINISHED FAILED TIMEOUT CANCELLED OUT_OF_MEMORY NODE_FAIL PREEMPTED BOOT_FAIL DEADLINE"
 # MDWATCH_WALLTIME_WARN=90     # NEAR_TIMEOUT at this percent of the time limit (per job: walltime_warn=)
+# MDWATCH_PEND_WARN=           # default pend_warn for every job, e.g. 25%:1h:12h; empty = only tagged jobs
 # MDWATCH_RATE_DROP=25         # SLOW when a rate= job runs this percent below its expected steps/s
 # MDWATCH_RATE_WARMUP=10       # minutes of a job's run before its rate is measured
 # MDWATCH_RATE_WINDOW=20       # minutes per rate measurement

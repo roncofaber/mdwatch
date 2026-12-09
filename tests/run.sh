@@ -85,6 +85,21 @@ echo "421|PENDING|seg2||0:00|3-00:00:00|$T/w|Priority|$old|mdwatch:pend_warn=2" 
 watch
 check "pending clock starts when the dependency clears" "$(events)" "420_PENDING_TOO_LONG 420_SUBMITTED 421_SUBMITTED "
 
+# pend_warn units, percent of the limit with clamps, config default, off, invalid values, never-satisfied deps
+setup
+old=$(date -d '-3 hours' +%FT%T)
+echo "MDWATCH_PEND_WARN=2h" > "$MDWATCH_CONFIG"
+printf '%s\n' "430|PENDING|min||0:00|3-00:00:00|$T/w|Priority|$old|mdwatch:pend_warn=90m" \
+    "431|PENDING|clamp||0:00|3-00:00:00|$T/w|Priority|$old|mdwatch:pend_warn=25%:1h:12h" \
+    "432|PENDING|pct||0:00|4:00:00|$T/w|Priority|$old|mdwatch:pend_warn=50%" \
+    "433|PENDING|bad||0:00|4:00:00|$T/w|Priority|$old|mdwatch:pend_warn=1.5" \
+    "434|PENDING|dep||0:00|4:00:00|$T/w|DependencyNeverSatisfied|$old|mdwatch:pend_warn=off" \
+    "435|PENDING|dflt||0:00|4:00:00|$T/w|Priority|$old|" > "$FAKE_DIR/squeue.txt"
+watch; watch
+check "pend_warn forms, default, off and never-satisfied dependency" "$(events | tr ' ' '\n' | grep -v SUBMITTED | tr '\n' ' ')" \
+    "430_PENDING_TOO_LONG 432_PENDING_TOO_LONG 434_DEPENDENCY_NEVER_SATISFIED 435_PENDING_TOO_LONG "
+check "invalid pend_warn is reported once in status" "$("$MDWATCH" status | grep -c 'job 433: invalid pend_warn=1.5')" "1"
+
 # stall detection from the job comment; activity clears it
 setup
 mkdir -p "$T/w"; touch -d '-30 min' "$FAKE_DIR/out/500.out"
@@ -148,6 +163,9 @@ SH
 chmod +x "$T/bin/sacct"
 "$MDWATCH" wait 970 --timeout 2 >/dev/null 2>&1; rc=$?
 check "wait keeps waiting through sacct errors" "rc=$rc" "rc=124"
+mkdir -p "$MDWATCH_STATE_DIR"; echo "2026-01-01T00:00:00" > "$MDWATCH_STATE_DIR/last_poll"
+watch
+check "a failed sacct keeps the catch-up window" "$(cat "$MDWATCH_STATE_DIR/last_poll")" "2026-01-01T00:00:00"
 
 # show and wait honour config.env (state dir, clusters)
 setup
