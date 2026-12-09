@@ -187,6 +187,16 @@ backdate "$MDWATCH_STATE_DIR/jobs/600.rate"; lmplog "$T/w/log.lammps" 2100
 watch
 check "SLOW fires once" "$(events)" "600_SLOW 600_STARTED 601_STARTED 602_STARTED "
 
+# a log larger than a pipe buffer must not abort the pass with SIGPIPE
+setup
+mkdir -p "$T/w"
+lmplog "$T/w/log.lammps" 1000
+for _ in $(seq 4000); do echo "WARNING: earlier run output padding padding padding"; done >> "$T/w/log.lammps"
+printf '%s\n' "   Step          Temp          PotEng   " "      1000   301   -1.1" >> "$T/w/log.lammps"
+echo "603|RUNNING|big|n1|30:00|4:00:00|$T/w|None||mdwatch:rate=10" > "$FAKE_DIR/squeue.txt"
+"$MDWATCH" watch >/dev/null 2>&1; rc=$?
+check "large LAMMPS log does not abort the pass" "rc=$rc $(events)" "rc=0 603_STARTED "
+
 # lammps tag: terminal event carries the load-imbalance figures of the timing breakdown
 setup
 mkdir -p "$T/w"

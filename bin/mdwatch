@@ -31,7 +31,7 @@
 
 set -euo pipefail
 
-VERSION="0.5.0"
+VERSION="0.5.1"
 
 MDWATCH_STATE_DIR="${MDWATCH_STATE_DIR:-$HOME/.local/state/mdwatch}"
 MDWATCH_CONFIG="${MDWATCH_CONFIG:-$HOME/.config/mdwatch/config.env}"
@@ -321,11 +321,14 @@ lammps_log() {
 
 # last thermo step of a LAMMPS log: "---- Step N ----" (thermo_style multi) or the first column under a "Step" header
 lammps_step() {
+    # awk reads to the end: an early exit would kill tac with SIGPIPE and, under pipefail, the pass
     tail -c 2000000 "$1" 2>/dev/null | tac | awk '
-        /^-+ Step +[0-9]+ / { print $3; exit }
+        found != "" { next }
+        /^-+ Step +[0-9]+ / { found = $3; next }
         $1 ~ /^[0-9]+$/ { if (cand == "") { cand = $1; nf = NF }; next }
-        $1 == "Step" && cand != "" && NF == nf { print cand; exit }
-        { cand = "" }'
+        $1 == "Step" && cand != "" && NF == nf { found = cand; next }
+        { cand = "" }
+        END { if (found != "") print found }'
 }
 
 # "PAIR_VARAVG KSPACE_VARAVG MAX_OVER_AVG" from the last MPI task timing breakdown of a LAMMPS log
