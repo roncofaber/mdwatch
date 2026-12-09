@@ -31,7 +31,7 @@
 
 set -euo pipefail
 
-VERSION="0.5.1"
+VERSION="0.5.2"
 
 MDWATCH_STATE_DIR="${MDWATCH_STATE_DIR:-$HOME/.local/state/mdwatch}"
 MDWATCH_CONFIG="${MDWATCH_CONFIG:-$HOME/.config/mdwatch/config.env}"
@@ -491,13 +491,17 @@ cmd_watch() {
     local last_poll_file="$MDWATCH_STATE_DIR/last_poll" since args
     since=$(date -d '-10 min' +"%FT%T")
     [[ -s "$last_poll_file" ]] && since=$(cat "$last_poll_file")
-    date -d "@$NOW" +"%FT%T" > "$last_poll_file"
     mapfile -t args < <(cluster_args)
+    local recent
+    # a failed sacct keeps the window, so the next pass still catches the short jobs it missed
+    if recent=$(sacct ${args[@]+"${args[@]}"} -S "$since" -E now -u "$MDWATCH_USER" -X -n --parsable2 -o JobID,State 2>/dev/null); then
+        date -d "@$NOW" +"%FT%T" > "$last_poll_file"
+    fi
     while IFS='|' read -r j state; do
         [[ "$j" =~ ^[0-9]+(_[0-9]+)?$ ]] || continue
         [[ -n "${SEEN[$j]:-}" || -n "${K_STATE[$j]:-}" ]] && continue
         is_running_state "${state%% *}" || gone+="${gone:+,}$j"
-    done < <(sacct ${args[@]+"${args[@]}"} -S "$since" -E now -u "$MDWATCH_USER" -X -n --parsable2 -o JobID,State 2>/dev/null || true)
+    done <<< "${recent:-}"
     finish_jobs "$gone"
 
     flush_notify

@@ -148,6 +148,9 @@ SH
 chmod +x "$T/bin/sacct"
 "$MDWATCH" wait 970 --timeout 2 >/dev/null 2>&1; rc=$?
 check "wait keeps waiting through sacct errors" "rc=$rc" "rc=124"
+mkdir -p "$MDWATCH_STATE_DIR"; echo "2026-01-01T00:00:00" > "$MDWATCH_STATE_DIR/last_poll"
+watch
+check "a failed sacct keeps the catch-up window" "$(cat "$MDWATCH_STATE_DIR/last_poll")" "2026-01-01T00:00:00"
 
 # show and wait honour config.env (state dir, clusters)
 setup
