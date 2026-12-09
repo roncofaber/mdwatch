@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# mdwatch probe for LAMMPS. Usage: lammps progress|final DIR...
+#   progress: step=N log=PATH lammps_log=PATH   (last thermo step of the newest LAMMPS log)
+#   final:    lammps_log=PATH pair_varavg= kspace_varavg= max_over_avg=   (last MPI timing breakdown)
+set -uo pipefail
+depth="${MDWATCH_SCAN_DEPTH:-4}"
+mode="${1:-}"; shift || true
+
+# newest file whose first line starts with "LAMMPS (" under the given directories
+newest_log() {
+    local p f
+    for p in "$@"; do
+        [[ -n "$p" && -d "$p" ]] || continue
+        find "$p" -maxdepth "$depth" -type f \( -name 'log*.lammps' -o -name 'log.*' -o -name '*.log' \) \
+            -printf '%T@ %p\n' 2>/dev/null
+    done | sort -rn | cut -d' ' -f2- | while IFS= read -r f; do
+        [[ "$(head -c 8 "$f" 2>/dev/null)" == "LAMMPS (" ]] && { printf '%s\n' "$f"; break; }
+    done
+}
+
+# "---- Step N ----" (thermo_style multi) or the first column under a "Step" header;
+# awk reads to the end because an early exit would kill tac with SIGPIPE
+last_step() {
+    tail -c 2000000 "$1" 2>/dev/null | tac | awk '
+        found != "" { next }
+        /^-+ Step +[0-9]+ / { found = $3; next }
+        $1 ~ /^[0-9]+$/ { if (cand == "") { cand = $1; nf = NF }; next }
+        $1 == "Step" && cand != "" && NF == nf { found = cand; next }
+        { cand = "" }
+        END { if (found != "") print found }'
+}
+
+imbalance() {
+    tail -c 2000000 "$1" 2>/dev/null | awk -F'|' '
+        /^MPI task timing breakdown/ { pv = kv = ""; ratio = 0; next }
+        $1 ~ /^(Pair|Kspace) *$/ && $3 + 0 > 0 {
+            name = $1; gsub(/ /, "", name)
+            if (name == "Pair") pv = $5 + 0; else kv = $5 + 0
+            if ($4 / $3 > ratio) ratio = $4 / $3
+        }
+        END { if (pv != "" || kv != "") printf "pair_varavg=%s\nkspace_varavg=%s\nmax_over_avg=%.2f\n", pv, kv, ratio }'
+}
+
+log=$(newest_log "$@")
+[[ -n "$log" ]] || exit 0
+case "$mode" in
+    progress)
+        step=$(last_step "$log")
+        [[ -n "$step" ]] && printf 'step=%s\nlog=%s\nlammps_log=%s\n' "$step" "$log" "$log" ;;
+    final)
+        printf 'lammps_log=%s\n' "$log"; imbalance "$log" ;;
+    *) echo "usage: lammps progress|final DIR..." >&2; exit 2 ;;
+esac
+exit 0
