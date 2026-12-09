@@ -35,7 +35,10 @@ mdwatch status
 | `PENDING_TOO_LONG` | job eligible to start has pended for `pend_warn` hours (opt-in, see below); carries the pending `reason` |
 | `NEAR_TIMEOUT` | elapsed time passed `MDWATCH_WALLTIME_WARN` percent of the limit (default 90, per job `walltime_warn`) |
 | `STALLED` | running job produced no output for the stall window (opt-in, see below) |
+| `SLOW` | a `rate=` job's newest LAMMPS log advanced more than `MDWATCH_RATE_DROP` percent slower than expected (opt-in, see below); carries `node`, `rate`, `expected_rate`, `lammps_log` |
 | `FINISHED`, `FAILED`, `TIMEOUT`, `CANCELLED`, `OUT_OF_MEMORY`, `NODE_FAIL`, `PREEMPTED`, `BOOT_FAIL`, `DEADLINE` | terminal state from accounting |
+
+Terminal events of jobs tagged `lammps` or `rate=` also carry `lammps_log` and the load imbalance of its last "MPI task timing breakdown": `pair_varavg`, `kspace_varavg` (%varavg) and `max_over_avg` (largest max/avg time of the two). A slow or unhealthy node shows as high values.
 
 Array tasks are tracked individually (`1234_7`). Jobs that start and end between two polls are still caught from accounting. Events live in `~/.local/state/mdwatch/events/`; a terminal event looks like:
 
@@ -79,6 +82,8 @@ sbatch --comment=mdwatch:stall=30,notify=high job.sh
 | `watch=PATH` | also count changes under PATH as activity |
 | `walltime_warn=PCT` / `walltime_warn=off` | NEAR_TIMEOUT at PCT percent of the limit, or never (e.g. for segments that stop themselves before the limit) |
 | `pend_warn=HOURS` | emit `PENDING_TOO_LONG` once when the job has pended HOURS since it became eligible; time spent waiting on a dependency (`Dependency`) or a `--begin` time (`BeginTime`) does not count |
+| `rate=STEPS_PER_S` | after `MDWATCH_RATE_WARMUP` minutes, measure the timestep rate of the newest LAMMPS log (first line `LAMMPS (`) under the workdir or `watch=` path over `MDWATCH_RATE_WINDOW` minutes; emit `SLOW` once if it is more than `MDWATCH_RATE_DROP` percent below STEPS_PER_S. Set it below the spread of healthy nodes |
+| `lammps` | add load-imbalance figures to the terminal event (implied by `rate=`) |
 | `notify=off` / `notify=high` | suppress, or always send at high priority |
 | any `key=value` | passed to hooks in the event's `tags` field (e.g. `agent=off`) |
 
@@ -106,8 +111,11 @@ Examples in `examples/`:
 MDWATCH_CLUSTERS=           # squeue/sacct -M value; empty = local cluster
 MDWATCH_NTFY_TOPIC=         # enables pushes; choose an unguessable topic name
 MDWATCH_NTFY_URL=https://ntfy.sh
-MDWATCH_NTFY_STATES="STARTED REQUEUED PENDING_TOO_LONG NEAR_TIMEOUT STALLED FINISHED FAILED TIMEOUT ..."
+MDWATCH_NTFY_STATES="STARTED REQUEUED PENDING_TOO_LONG NEAR_TIMEOUT STALLED SLOW FINISHED FAILED TIMEOUT ..."
 MDWATCH_WALLTIME_WARN=90    # percent of the time limit for NEAR_TIMEOUT
+MDWATCH_RATE_DROP=25        # SLOW when a rate= job is this percent below its expected rate
+MDWATCH_RATE_WARMUP=10      # minutes of running before the rate is measured
+MDWATCH_RATE_WINDOW=20      # minutes per rate measurement
 MDWATCH_STALL_MINUTES=0     # default stall window; 0 = only jobs tagged stall=N
 MDWATCH_KEEP_HOURS=48       # forget finished jobs after this long
 MDWATCH_EVENT_DAYS=60       # delete older event files
