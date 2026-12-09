@@ -17,7 +17,7 @@
 #   mdwatch remove                      remove cron/timer (state is kept)
 #   mdwatch version
 #
-# Events: SUBMITTED STARTED REQUEUED PENDING_TOO_LONG NEAR_TIMEOUT STALLED, then one terminal state:
+# Events: SUBMITTED STARTED REQUEUED PENDING_TOO_LONG NEAR_TIMEOUT STALLED SLOW, then one terminal state:
 # FINISHED FAILED TIMEOUT CANCELLED OUT_OF_MEMORY NODE_FAIL PREEMPTED BOOT_FAIL DEADLINE.
 #
 # Per-job options go in the job comment: sbatch --comment=mdwatch:stall=30,notify=high
@@ -25,11 +25,13 @@
 #   stall=MIN     STALLED when no output for MIN  watch=PATH       extra path to check for activity
 #   walltime_warn=PCT|off  NEAR_TIMEOUT threshold for this job
 #   pend_warn=HOURS        PENDING_TOO_LONG after HOURS pending, not counting Dependency/BeginTime waits
+#   rate=STEPS_PER_S       SLOW when the newest LAMMPS log advances more than MDWATCH_RATE_DROP % slower
+#   lammps                 add LAMMPS load-imbalance figures to the terminal event (implied by rate=)
 #   any other key=value is passed to hooks in the "tags" field (e.g. agent=off)
 
 set -euo pipefail
 
-VERSION="0.4.0"
+VERSION="0.5.0"
 
 MDWATCH_STATE_DIR="${MDWATCH_STATE_DIR:-$HOME/.local/state/mdwatch}"
 MDWATCH_CONFIG="${MDWATCH_CONFIG:-$HOME/.config/mdwatch/config.env}"
@@ -51,10 +53,13 @@ load_config() {
     MDWATCH_CLUSTERS="${MDWATCH_CLUSTERS:-}"
     MDWATCH_NTFY_TOPIC="${MDWATCH_NTFY_TOPIC:-}"
     MDWATCH_NTFY_URL="${MDWATCH_NTFY_URL:-https://ntfy.sh}"
-    MDWATCH_NTFY_STATES="${MDWATCH_NTFY_STATES:-STARTED REQUEUED PENDING_TOO_LONG NEAR_TIMEOUT STALLED $TERMINAL_EVENTS}"
+    MDWATCH_NTFY_STATES="${MDWATCH_NTFY_STATES:-STARTED REQUEUED PENDING_TOO_LONG NEAR_TIMEOUT STALLED SLOW $TERMINAL_EVENTS}"
     MDWATCH_WALLTIME_WARN="${MDWATCH_WALLTIME_WARN:-90}"
     MDWATCH_STALL_MINUTES="${MDWATCH_STALL_MINUTES:-0}"
     MDWATCH_STALL_DEPTH="${MDWATCH_STALL_DEPTH:-4}"
+    MDWATCH_RATE_DROP="${MDWATCH_RATE_DROP:-25}"
+    MDWATCH_RATE_WARMUP="${MDWATCH_RATE_WARMUP:-10}"
+    MDWATCH_RATE_WINDOW="${MDWATCH_RATE_WINDOW:-20}"
     MDWATCH_KEEP_HOURS="${MDWATCH_KEEP_HOURS:-48}"
     MDWATCH_EVENT_DAYS="${MDWATCH_EVENT_DAYS:-60}"
 }
@@ -178,7 +183,7 @@ queue_notify() {
     [[ " $MDWATCH_NTFY_STATES " == *" $state "* || "$policy" == high ]] || return 0
     local prio=3
     case "$state" in
-        FAILED|TIMEOUT|OUT_OF_MEMORY|NODE_FAIL|BOOT_FAIL|STALLED|PENDING_TOO_LONG) prio=4 ;;
+        FAILED|TIMEOUT|OUT_OF_MEMORY|NODE_FAIL|BOOT_FAIL|STALLED|PENDING_TOO_LONG|SLOW) prio=4 ;;
         STARTED|SUBMITTED) prio=2 ;;
     esac
     [[ "$policy" == high && $prio -lt 4 ]] && prio=4
@@ -260,7 +265,7 @@ load_known() {
 save_known() {
     local f="$MDWATCH_STATE_DIR/known_jobs" j keep=$(( MDWATCH_KEEP_HOURS * 3600 ))
     for j in "${!K_STATE[@]}"; do
-        (( NOW - ${K_TIME[$j]:-0} > keep )) && { unset "K_STATE[$j]"; rm -f "$MDWATCH_STATE_DIR/jobs/$j"; continue; }
+        (( NOW - ${K_TIME[$j]:-0} > keep )) && { unset "K_STATE[$j]"; rm -f "$MDWATCH_STATE_DIR/jobs/$j" "$MDWATCH_STATE_DIR/jobs/$j.rate"; continue; }
         printf '%s|%s|%s|%s|%s|%s\n' "$j" "${K_STATE[$j]}" "${K_FLAGS[$j]:-}" "${K_TIME[$j]:-}" "${K_TAGS[$j]:-}" "${K_PEND[$j]:-}"
     done > "$f.tmp"
     mv "$f.tmp" "$f"
@@ -299,6 +304,69 @@ check_running() {
         fi
     fi
     K_FLAGS[$jobid]=$flags
+    check_rate "$jobid" "$name" "$elapsed" "$workdir" "$node" "$tags"
+}
+
+# newest LAMMPS log (first line "LAMMPS (") under the workdir or the watch= path
+lammps_log() {
+    local p f
+    for p in "$@"; do
+        [[ -n "$p" && -d "$p" ]] || continue
+        find "$p" -maxdepth "$MDWATCH_STALL_DEPTH" -type f \( -name 'log*.lammps' -o -name 'log.*' -o -name '*.log' \) \
+            -printf '%T@ %p\n' 2>/dev/null
+    done | sort -rn | cut -d' ' -f2- | while IFS= read -r f; do
+        [[ "$(head -c 8 "$f" 2>/dev/null)" == "LAMMPS (" ]] && { printf '%s\n' "$f"; break; }
+    done
+}
+
+# last thermo step of a LAMMPS log: "---- Step N ----" (thermo_style multi) or the first column under a "Step" header
+lammps_step() {
+    tail -c 2000000 "$1" 2>/dev/null | tac | awk '
+        /^-+ Step +[0-9]+ / { print $3; exit }
+        $1 ~ /^[0-9]+$/ { if (cand == "") { cand = $1; nf = NF }; next }
+        $1 == "Step" && cand != "" && NF == nf { print cand; exit }
+        { cand = "" }'
+}
+
+# "PAIR_VARAVG KSPACE_VARAVG MAX_OVER_AVG" from the last MPI task timing breakdown of a LAMMPS log
+lammps_imbalance() {
+    tail -c 2000000 "$1" 2>/dev/null | awk -F'|' '
+        /^MPI task timing breakdown/ { pv = kv = ""; ratio = 0; next }
+        $1 ~ /^(Pair|Kspace) *$/ && $3 + 0 > 0 {
+            name = $1; gsub(/ /, "", name)
+            if (name == "Pair") pv = $5 + 0; else kv = $5 + 0
+            if ($4 / $3 > ratio) ratio = $4 / $3
+        }
+        END { if (pv != "" || kv != "") printf "%s %s %.2f\n", pv, kv, ratio }'
+}
+
+# SLOW once per job for jobs tagged rate=STEPS_PER_S: steps advanced over MDWATCH_RATE_WINDOW minutes, after warm-up
+check_rate() {
+    local jobid="$1" name="$2" elapsed="$3" workdir="$4" node="$5" tags="$6"
+    local expected log step file blog bt bs rate
+    expected=$(tag_value "$tags" rate)
+    [[ "$expected" =~ ^[0-9]+([.][0-9]+)?$ ]] || return 0
+    has_flag "${K_FLAGS[$jobid]:-}" slow && return 0
+    (( $(to_seconds "$elapsed") >= MDWATCH_RATE_WARMUP * 60 )) || return 0
+    log=$(lammps_log "$workdir" "$(tag_value "$tags" watch)")
+    [[ -n "$log" ]] || return 0
+    step=$(lammps_step "$log")
+    [[ "$step" =~ ^[0-9]+$ ]] || return 0
+    file="$MDWATCH_STATE_DIR/jobs/$jobid.rate"
+    mkdir -p "$MDWATCH_STATE_DIR/jobs"
+    if [[ -s "$file" ]] && IFS='|' read -r blog bt bs < "$file" && [[ "$blog" == "$log" ]] && (( step >= bs )); then
+        (( NOW - bt >= MDWATCH_RATE_WINDOW * 60 )) || return 0
+        printf '%s|%s|%s\n' "$log" "$NOW" "$step" > "$file"
+        (( step > bs )) || return 0
+        rate=$(awk -v d=$(( step - bs )) -v t=$(( NOW - bt )) 'BEGIN { printf "%.2f", d / t }')
+        awk -v r="$rate" -v x="$expected" -v p="$MDWATCH_RATE_DROP" 'BEGIN { exit !(r < x * (100 - p) / 100) }' || return 0
+        fire "$(emit_event "$jobid" "$name" SLOW node "$node" elapsed "$elapsed" rate "$rate" expected_rate "$expected" \
+            lammps_log "$log" workdir "$workdir" tags "$tags")" SLOW
+        queue_notify "$jobid" "$name" SLOW "on $node: $rate steps/s, expected $expected" "$tags"
+        K_FLAGS[$jobid]=$(add_flag "${K_FLAGS[$jobid]:-}" slow)
+    else
+        printf '%s|%s|%s\n' "$log" "$NOW" "$step" > "$file"
+    fi
 }
 
 # PENDING_TOO_LONG once per pending spell for jobs tagged pend_warn=HOURS; waits on a dependency or
@@ -352,9 +420,15 @@ finish_jobs() {
         [[ "$ncpu" =~ ^[0-9]+$ ]] && (( e > 0 && ncpu > 0 )) && cpu_eff="$(( c * 100 / (e * ncpu) ))%"
         (( $(to_seconds "$limit") > 0 )) && time_used="$(( e * 100 / $(to_seconds "$limit") ))%"
         (( ${rss[$jobid]:-0} > 0 )) && mem=$(numfmt --to=iec "${rss[$jobid]}")
+        local llog="" pv="" kv="" mo=""
+        if tag_set "$tags" lammps || [[ -n "$(tag_value "$tags" rate)" ]]; then
+            llog=$(lammps_log "$workdir" "$(tag_value "$tags" watch)")
+            [[ -n "$llog" ]] && read -r pv kv mo < <(lammps_imbalance "$llog"; echo)
+        fi
         fire "$(emit_event "$jobid" "$name" "$state" exitcode "$exitcode" node "$node" elapsed "$elapsed" \
             timelimit "$limit" time_used "$time_used" cpus "$ncpu" cpu_efficiency "$cpu_eff" \
-            max_rss "$mem" req_mem "$reqmem" workdir "$workdir" stdout "$stdout" stderr "$stderr" tags "$tags")" "$state"
+            max_rss "$mem" req_mem "$reqmem" workdir "$workdir" stdout "$stdout" stderr "$stderr" lammps_log "$llog" \
+            pair_varavg "$pv" kspace_varavg "$kv" max_over_avg "$mo" tags "$tags")" "$state"
         queue_notify "$jobid" "$name" "$state" "after $elapsed${exitcode:+ (exit $exitcode)}" "$tags"
         K_STATE[$jobid]=$state; K_TIME[$jobid]=$NOW; K_TAGS[$jobid]=$tags
     done < <(sacct ${args[@]+"${args[@]}"} -X -n --parsable2 --expand-patterns -j "$ids" \
@@ -388,7 +462,7 @@ cmd_watch() {
                 elif [[ "$prev" == RUNNING ]]; then
                     fire "$(emit_event "$jobid" "$name" REQUEUED workdir "$workdir" tags "$tags")" REQUEUED
                     queue_notify "$jobid" "$name" REQUEUED "" "$tags"
-                    K_FLAGS[$jobid]=""; K_PEND[$jobid]=""
+                    K_FLAGS[$jobid]=""; K_PEND[$jobid]=""; rm -f "$MDWATCH_STATE_DIR/jobs/$jobid.rate"
                 fi
                 check_pending "$jobid" "$name" "$reason" "$submitted" "$limit" "$workdir" "$prev"
                 state=PENDING
@@ -572,8 +646,11 @@ cmd_install() {
 # MDWATCH_CLUSTERS=            # squeue/sacct -M value; empty = local cluster
 # MDWATCH_NTFY_TOPIC=          # ntfy topic for push notifications; pick an unguessable name
 # MDWATCH_NTFY_URL=https://ntfy.sh
-# MDWATCH_NTFY_STATES="STARTED REQUEUED PENDING_TOO_LONG NEAR_TIMEOUT STALLED FINISHED FAILED TIMEOUT CANCELLED OUT_OF_MEMORY NODE_FAIL PREEMPTED BOOT_FAIL DEADLINE"
+# MDWATCH_NTFY_STATES="STARTED REQUEUED PENDING_TOO_LONG NEAR_TIMEOUT STALLED SLOW FINISHED FAILED TIMEOUT CANCELLED OUT_OF_MEMORY NODE_FAIL PREEMPTED BOOT_FAIL DEADLINE"
 # MDWATCH_WALLTIME_WARN=90     # NEAR_TIMEOUT at this percent of the time limit (per job: walltime_warn=)
+# MDWATCH_RATE_DROP=25         # SLOW when a rate= job runs this percent below its expected steps/s
+# MDWATCH_RATE_WARMUP=10       # minutes of a job's run before its rate is measured
+# MDWATCH_RATE_WINDOW=20       # minutes per rate measurement
 # MDWATCH_STALL_MINUTES=0      # STALLED after this many minutes without output; 0 = only jobs tagged stall=N
 # MDWATCH_KEEP_HOURS=48        # forget finished jobs after this long
 # MDWATCH_EVENT_DAYS=60        # delete event files older than this

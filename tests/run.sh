@@ -160,6 +160,48 @@ echo "961|FINISHED|w|00:00:01|n1|0:0|$T/w|||00:10:00|0:01|1|1G|" > "$FAKE_DIR/sa
 "$MDWATCH" wait 961 --timeout 5 >/dev/null
 check "show and wait pass -M to sacct" "$(grep -vc -- '-M lr' "$FAKE_DIR/sacct.log")" "0"
 
+# rate=: SLOW once when the LAMMPS log advances too slowly after warm-up; a healthy rate stays quiet
+lmplog() {  # lmplog FILE STEP [multi]
+    { echo "LAMMPS (22 Jul 2025 - Update 6)"
+      if [[ ${3:-} == multi ]]; then echo "------------ Step $2 ----- CPU = 1.0 (sec) -------------"; echo "TotEng = -1.0 KinEng = 2.0"
+      else echo "   Step          Temp          PotEng   "; echo "         0   300   -1.0"; echo "      $2   301   -1.1"; fi
+    } > "$1"
+}
+backdate() { awk -F'|' -v OFS='|' '{ $2 -= 1500; print }' "$1" > "$1.t" && mv "$1.t" "$1"; }
+setup
+mkdir -p "$T/w" "$T/v"
+lmplog "$T/w/log.lammps" 1000; lmplog "$T/v/log.lammps" 1000 multi
+printf '%s\n' "600|RUNNING|slow|n1,n2|30:00|4:00:00|$T/w|None||mdwatch:rate=10" \
+    "601|RUNNING|fine|n3|30:00|4:00:00|$T/v|None||mdwatch:rate=10" \
+    "602|RUNNING|warm|n4|5:00|4:00:00|$T/w|None||mdwatch:rate=10" > "$FAKE_DIR/squeue.txt"
+watch
+check "first rate sample is silent" "$(events)" "600_STARTED 601_STARTED 602_STARTED "
+check "no sample during warm-up" "$(ls "$MDWATCH_STATE_DIR/jobs/602.rate" 2>/dev/null)" ""
+backdate "$MDWATCH_STATE_DIR/jobs/600.rate"; backdate "$MDWATCH_STATE_DIR/jobs/601.rate"
+lmplog "$T/w/log.lammps" 2000; lmplog "$T/v/log.lammps" 16000 multi
+watch
+check "SLOW when the rate drops, not for a healthy job" "$(events)" "600_SLOW 600_STARTED 601_STARTED 602_STARTED "
+f=$(ls "$MDWATCH_STATE_DIR"/events/*600_SLOW.json)
+check "SLOW carries nodes and rates" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["node"], e["expected_rate"], float(e["rate"]) < 1)' "$f")" "n1,n2 10 True"
+backdate "$MDWATCH_STATE_DIR/jobs/600.rate"; lmplog "$T/w/log.lammps" 2100
+watch
+check "SLOW fires once" "$(events)" "600_SLOW 600_STARTED 601_STARTED 602_STARTED "
+
+# lammps tag: terminal event carries the load-imbalance figures of the timing breakdown
+setup
+mkdir -p "$T/w"
+{ echo "LAMMPS (22 Jul 2025 - Update 6)"; echo "MPI task timing breakdown:"
+  echo "Section |  min time  |  avg time  |  max time  |%varavg| %total"
+  echo "Pair    | 66.635     | 126.48     | 302.8      | 738.9 | 20.11"
+  echo "Kspace  | 34.626     | 215.36     | 277.59     | 584.0 | 34.23"; } > "$T/w/log.lammps"
+echo "700|RUNNING|md|n1|5:00|1:00:00|$T/w|None||mdwatch:lammps" > "$FAKE_DIR/squeue.txt"
+watch
+: > "$FAKE_DIR/squeue.txt"
+echo "700|COMPLETED|md|00:30:00|n1|0:0|$T/w|$T/w/o|$T/w/e|01:00:00|01:00:00|4|4G|mdwatch:lammps" > "$FAKE_DIR/sacct.txt"
+watch
+f=$(ls "$MDWATCH_STATE_DIR"/events/*700_FINISHED.json)
+check "FINISHED carries imbalance figures" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["pair_varavg"], e["kspace_varavg"], e["max_over_avg"])' "$f")" "738.9 584 2.39"
+
 # finished jobs are forgotten after MDWATCH_KEEP_HOURS
 setup
 echo "MDWATCH_KEEP_HOURS=0" > "$MDWATCH_CONFIG"
