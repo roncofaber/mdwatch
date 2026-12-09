@@ -32,7 +32,8 @@ mdwatch status
 | `SUBMITTED` | job first seen pending |
 | `STARTED` | job begins running |
 | `REQUEUED` | running job went back to pending |
-| `NEAR_TIMEOUT` | elapsed time passed `MDWATCH_WALLTIME_WARN` percent of the limit (default 90) |
+| `PENDING_TOO_LONG` | job eligible to start has pended for `pend_warn` hours (opt-in, see below); carries the pending `reason` |
+| `NEAR_TIMEOUT` | elapsed time passed `MDWATCH_WALLTIME_WARN` percent of the limit (default 90, per job `walltime_warn`) |
 | `STALLED` | running job produced no output for the stall window (opt-in, see below) |
 | `FINISHED`, `FAILED`, `TIMEOUT`, `CANCELLED`, `OUT_OF_MEMORY`, `NODE_FAIL`, `PREEMPTED`, `BOOT_FAIL`, `DEADLINE` | terminal state from accounting |
 
@@ -76,6 +77,8 @@ sbatch --comment=mdwatch:stall=30,notify=high job.sh
 | `off` | ignore this job entirely |
 | `stall=MIN` | emit `STALLED` if no file under the workdir or the job's stdout/stderr changed for MIN minutes |
 | `watch=PATH` | also count changes under PATH as activity |
+| `walltime_warn=PCT` / `walltime_warn=off` | NEAR_TIMEOUT at PCT percent of the limit, or never (e.g. for segments that stop themselves before the limit) |
+| `pend_warn=HOURS` | emit `PENDING_TOO_LONG` once when the job has pended HOURS since it became eligible; time spent waiting on a dependency (`Dependency`) or a `--begin` time (`BeginTime`) does not count |
 | `notify=off` / `notify=high` | suppress, or always send at high priority |
 | any `key=value` | passed to hooks in the event's `tags` field (e.g. `agent=off`) |
 
@@ -103,7 +106,7 @@ Examples in `examples/`:
 MDWATCH_CLUSTERS=           # squeue/sacct -M value; empty = local cluster
 MDWATCH_NTFY_TOPIC=         # enables pushes; choose an unguessable topic name
 MDWATCH_NTFY_URL=https://ntfy.sh
-MDWATCH_NTFY_STATES="STARTED REQUEUED NEAR_TIMEOUT STALLED FINISHED FAILED TIMEOUT ..."
+MDWATCH_NTFY_STATES="STARTED REQUEUED PENDING_TOO_LONG NEAR_TIMEOUT STALLED FINISHED FAILED TIMEOUT ..."
 MDWATCH_WALLTIME_WARN=90    # percent of the time limit for NEAR_TIMEOUT
 MDWATCH_STALL_MINUTES=0     # default stall window; 0 = only jobs tagged stall=N
 MDWATCH_KEEP_HOURS=48       # forget finished jobs after this long

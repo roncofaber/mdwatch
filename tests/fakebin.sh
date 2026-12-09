@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Fake SLURM clients for tests. Each reads a fixture file from $FAKE_DIR:
-#   squeue.txt   rows as printed by squeue -h -o '%i|%T|%j|%N|%M|%l|%Z|%k'
+#   squeue.txt   rows as printed by squeue -h -o '%i|%T|%j|%N|%M|%l|%Z|%r|%V|%k'
 #   sacct.txt    rows jobid|state|name|elapsed|node|exit|workdir|stdout|stderr|limit|totalcpu|ncpus|reqmem|comment
 #   rss.txt      rows jobid|maxrss (steps allowed, e.g. 12.batch|2G)
 make_fakebin() {

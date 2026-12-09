@@ -25,10 +25,10 @@ ORIG_PATH="$PATH"
 
 # pending job gives SUBMITTED only; STARTED when it runs; FINISHED with efficiency
 setup
-echo "101|PENDING|sim||0:00|1:00:00|$T/w|(null)" > "$FAKE_DIR/squeue.txt"
+echo "101|PENDING|sim||0:00|1:00:00|$T/w|None||(null)" > "$FAKE_DIR/squeue.txt"
 watch
 check "pending emits SUBMITTED" "$(events)" "101_SUBMITTED "
-echo "101|RUNNING|sim|n1|5:00|1:00:00|$T/w|(null)" > "$FAKE_DIR/squeue.txt"
+echo "101|RUNNING|sim|n1|5:00|1:00:00|$T/w|None||(null)" > "$FAKE_DIR/squeue.txt"
 watch
 check "running emits STARTED once" "$(events)" "101_STARTED 101_SUBMITTED "
 watch
@@ -45,7 +45,7 @@ check "terminal event not repeated" "$(events)" "101_FINISHED 101_STARTED 101_SU
 
 # array tasks get their own terminal events
 setup
-printf '%s\n' "200_1|RUNNING|arr|n1|1:00|10:00|$T/w|(null)" "200_2|RUNNING|arr|n2|1:00|10:00|$T/w|(null)" > "$FAKE_DIR/squeue.txt"
+printf '%s\n' "200_1|RUNNING|arr|n1|1:00|10:00|$T/w|None||(null)" "200_2|RUNNING|arr|n2|1:00|10:00|$T/w|None||(null)" > "$FAKE_DIR/squeue.txt"
 watch
 : > "$FAKE_DIR/squeue.txt"
 printf '%s\n' "200_1|COMPLETED|arr|00:02:00|n1|0:0|$T/w|||00:10:00|00:02:00|1|1G|" "200_2|FAILED|arr|00:02:00|n2|1:0|$T/w|||00:10:00|00:02:00|1|1G|" > "$FAKE_DIR/sacct.txt"
@@ -61,14 +61,34 @@ check "short-lived job caught from accounting" "$(events)" "300_OUT_OF_MEMORY "
 
 # walltime warning
 setup
-echo "400|RUNNING|long|n1|55:00|1:00:00|$T/w|(null)" > "$FAKE_DIR/squeue.txt"
+echo "400|RUNNING|long|n1|55:00|1:00:00|$T/w|None||(null)" > "$FAKE_DIR/squeue.txt"
 watch; watch
 check "NEAR_TIMEOUT once at 90%" "$(events)" "400_NEAR_TIMEOUT 400_STARTED "
+
+# per-job walltime_warn: off silences it, a higher threshold delays it
+setup
+printf '%s\n' "410|RUNNING|seg|n1|55:00|1:00:00|$T/w|None||mdwatch:walltime_warn=off" \
+    "411|RUNNING|seg|n1|55:00|1:00:00|$T/w|None||mdwatch:walltime_warn=99" > "$FAKE_DIR/squeue.txt"
+watch
+check "walltime_warn=off and =99 suppress NEAR_TIMEOUT at 91%" "$(events)" "410_STARTED 411_STARTED "
+
+# pend_warn: fires once after HOURS eligible; dependency waits do not count
+setup
+old=$(date -d '-3 hours' +%FT%T)
+printf '%s\n' "420|PENDING|stuck||0:00|3-00:00:00|$T/w|ReqNodeNotAvail, UnavailableNodes:n1|$old|mdwatch:pend_warn=2" \
+    "421|PENDING|seg2||0:00|3-00:00:00|$T/w|Dependency|$old|mdwatch:pend_warn=2" > "$FAKE_DIR/squeue.txt"
+watch; watch
+check "PENDING_TOO_LONG once, not while on a dependency" "$(events)" "420_PENDING_TOO_LONG 420_SUBMITTED 421_SUBMITTED "
+f=$(ls "$MDWATCH_STATE_DIR"/events/*420_PENDING_TOO_LONG.json)
+check "pending event carries the reason" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["reason"], e["pending_hours"])' "$f")" "ReqNodeNotAvail, UnavailableNodes:n1 3"
+echo "421|PENDING|seg2||0:00|3-00:00:00|$T/w|Priority|$old|mdwatch:pend_warn=2" > "$FAKE_DIR/squeue.txt"
+watch
+check "pending clock starts when the dependency clears" "$(events)" "420_PENDING_TOO_LONG 420_SUBMITTED 421_SUBMITTED "
 
 # stall detection from the job comment; activity clears it
 setup
 mkdir -p "$T/w"; touch -d '-30 min' "$FAKE_DIR/out/500.out"
-echo "500|RUNNING|hang|n1|40:00|5:00:00|$T/w|mdwatch:stall=10" > "$FAKE_DIR/squeue.txt"
+echo "500|RUNNING|hang|n1|40:00|5:00:00|$T/w|None||mdwatch:stall=10" > "$FAKE_DIR/squeue.txt"
 watch; watch
 check "STALLED once when output is idle" "$(events)" "500_STALLED 500_STARTED "
 touch "$FAKE_DIR/out/500.out"; watch
@@ -76,14 +96,14 @@ check "activity clears the stall without an event" "$(events)" "500_STALLED 500_
 
 # mdwatch:off ignores the job entirely
 setup
-echo "600|RUNNING|quiet|n1|1:00|1:00:00|$T/w|mdwatch:off" > "$FAKE_DIR/squeue.txt"
+echo "600|RUNNING|quiet|n1|1:00|1:00:00|$T/w|None||mdwatch:off" > "$FAKE_DIR/squeue.txt"
 watch
 check "mdwatch:off is ignored" "$(events)" ""
 
 # requeue
 setup
-echo "700|RUNNING|rq|n1|1:00|1:00:00|$T/w|(null)" > "$FAKE_DIR/squeue.txt"; watch
-echo "700|PENDING|rq||0:00|1:00:00|$T/w|(null)" > "$FAKE_DIR/squeue.txt"; watch
+echo "700|RUNNING|rq|n1|1:00|1:00:00|$T/w|None||(null)" > "$FAKE_DIR/squeue.txt"; watch
+echo "700|PENDING|rq||0:00|1:00:00|$T/w|None||(null)" > "$FAKE_DIR/squeue.txt"; watch
 check "running back to pending is REQUEUED" "$(events)" "700_REQUEUED 700_STARTED "
 
 # hooks: state filter and detached execution
@@ -98,7 +118,7 @@ cat > "$MDWATCH_HOOKS_DIR/20-slow.sh" <<'H'
 sleep 5
 H
 chmod +x "$MDWATCH_HOOKS_DIR"/*.sh
-echo "800|PENDING|h||0:00|1:00:00|$T/w|(null)" > "$FAKE_DIR/squeue.txt"; watch
+echo "800|PENDING|h||0:00|1:00:00|$T/w|None||(null)" > "$FAKE_DIR/squeue.txt"; watch
 : > "$FAKE_DIR/squeue.txt"
 echo "800|FAILED|h|00:00:01|n1|1:0|$T/w|||00:10:00|0:01|1|1G|" > "$FAKE_DIR/sacct.txt"
 start=$SECONDS; watch; took=$((SECONDS - start)); sleep 2
@@ -108,7 +128,7 @@ check "hook state filter" "$(grep -c '"state"' "$FAKE_DIR/hook.log")" "1"
 # notifications are batched per poll
 setup
 echo 'MDWATCH_NTFY_TOPIC=t' > "$MDWATCH_CONFIG"
-printf '%s\n' "900|RUNNING|a|n1|1:00|1:00:00|$T/w|(null)" "901|RUNNING|b|n1|1:00|1:00:00|$T/w|mdwatch:notify=off" "902|RUNNING|c|n1|1:00|1:00:00|$T/w|(null)" > "$FAKE_DIR/squeue.txt"
+printf '%s\n' "900|RUNNING|a|n1|1:00|1:00:00|$T/w|None||(null)" "901|RUNNING|b|n1|1:00|1:00:00|$T/w|None||mdwatch:notify=off" "902|RUNNING|c|n1|1:00|1:00:00|$T/w|None||(null)" > "$FAKE_DIR/squeue.txt"
 watch
 check "one push for a burst, notify=off respected" "$(grep -c ^CALL "$FAKE_DIR/curl.log") $(grep -c "2 job events" "$FAKE_DIR/curl.log")" "1 1"
 
@@ -150,7 +170,7 @@ check "known_jobs is pruned" "$(wc -c < "$MDWATCH_STATE_DIR/known_jobs")" "0"
 # pre-0.3 known_jobs format ("jobid STATE") is migrated without re-emitting
 setup
 mkdir -p "$MDWATCH_STATE_DIR"; printf '%s\n' "1100 RUNNING" "1101 FINISHED" > "$MDWATCH_STATE_DIR/known_jobs"
-echo "1100|RUNNING|old|n1|1:00|1:00:00|$T/w|(null)" > "$FAKE_DIR/squeue.txt"
+echo "1100|RUNNING|old|n1|1:00|1:00:00|$T/w|None||(null)" > "$FAKE_DIR/squeue.txt"
 watch
 check "old state format migrates silently" "$(events)" ""
 
