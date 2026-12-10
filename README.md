@@ -126,7 +126,7 @@ Examples in `examples/`:
 MDWATCH_CLUSTERS=           # squeue/sacct -M value; empty = local cluster
 MDWATCH_NTFY_TOPIC=         # enables pushes; choose an unguessable topic name
 MDWATCH_NTFY_URL=https://ntfy.sh
-MDWATCH_NTFY_STATES="STARTED REQUEUED PENDING_TOO_LONG DEPENDENCY_NEVER_SATISFIED NEAR_TIMEOUT STALLED SLOW SHORT_OF_TARGET FINISHED FAILED TIMEOUT ..."
+MDWATCH_NTFY_STATES="STARTED REQUEUED PENDING_TOO_LONG DEPENDENCY_NEVER_SATISFIED NEAR_TIMEOUT STALLED SLOW SHORT_OF_TARGET HOST_DOWN HOST_BACK FINISHED FAILED TIMEOUT ..."
 MDWATCH_WALLTIME_WARN=90    # percent of the time limit for NEAR_TIMEOUT
 MDWATCH_PEND_WARN=          # default pend_warn for every job, e.g. 25%:1h:12h; empty = only tagged jobs
 MDWATCH_PROBES_DIR=~/.config/mdwatch/probes.d   # user probes, searched before the shipped ones
@@ -137,15 +137,20 @@ MDWATCH_RATE_WINDOW=20      # minutes per rate measurement
 MDWATCH_STALL_MINUTES=0     # default stall window; 0 = only jobs tagged stall=N
 MDWATCH_KEEP_HOURS=48       # forget finished jobs after this long
 MDWATCH_EVENT_DAYS=60       # delete older event files
+MDWATCH_HOST_STALE=15       # HOST_DOWN after this many minutes without a pass from a host; 0 = off
 ```
 
 Notifications from one poll are batched into a single push.
+
+## Several hosts
+
+The timer can run on several machines that share the home directory, for example two login nodes: the state directory is locked, so only one pass runs at a time and events are not duplicated, and either host keeps watching when the other goes down. Each pass leaves a heartbeat in `~/.local/state/mdwatch/hosts/`. When another host's heartbeat is older than `MDWATCH_HOST_STALE` minutes, mdwatch pushes `HOST_DOWN` once (and lists it in `mdwatch status`), then `HOST_BACK` when that host's timer runs again. `mdwatch status` shows each host's last pass; a host silent for 7 days is forgotten.
 
 ## Site notes: LBL Lawrencium (LRC)
 
 These notes apply only to the Lawrencium cluster at Berkeley Lab; the tool itself is site-independent.
 
-- `crontab` and `scrontab` are disabled for regular users, so `install` falls back to the systemd user timer. Linger is enabled for users, so the timer survives logout.
+- `crontab` and `scrontab` are disabled for regular users, so `install` falls back to the systemd user timer. Linger is enabled for users, so the timer survives logout, but the login nodes keep it on a tmpfs root: a reboot loses linger and stops the timer until you log in and turn it on again (`loginctl enable-linger`, or `lrc-resume` from nano-lrc-skills). Enable linger and the timer on two login nodes so one keeps watching while the other reboots.
 - `/usr/bin/python3` is Python 3.6, which is enough for mdwatch.
 - For the agent hook, LBL's CBorg gateway serves free models; configure a CBorg provider in opencode and set `MDWATCH_AGENT_MODEL` to it (for example `cborg/lbl/cborg-coder-max`).
 
