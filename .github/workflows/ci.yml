@@ -10,6 +10,6 @@ jobs:
       - name: Install shellcheck
         run: sudo apt-get update -qq && sudo apt-get install -y shellcheck
       - name: ShellCheck
-        run: shellcheck -S warning bin/mdwatch examples/*.sh tests/*.sh
+        run: shellcheck -S warning bin/mdwatch examples/*.sh tests/*.sh probes/*
       - name: Tests
         run: tests/run.sh

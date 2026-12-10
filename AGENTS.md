@@ -5,7 +5,7 @@ mdwatch is one bash script, `bin/mdwatch`, a SLURM job event watcher with hooks;
 ## Before saying a change is done
 
 ```bash
-tests/run.sh && shellcheck -S warning bin/mdwatch examples/*.sh tests/*.sh
+tests/run.sh && shellcheck -S warning bin/mdwatch examples/*.sh tests/*.sh probes/*
 ```
 
 Both must pass (CI runs the same). A new event, option or setting gets a scenario test, a line in the README table and in the usage header of `bin/mdwatch`; bump `VERSION` for user-visible changes.

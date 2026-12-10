@@ -215,6 +215,28 @@ echo "603|RUNNING|big|n1|30:00|4:00:00|$T/w|None||mdwatch:rate=10" > "$FAKE_DIR/
 "$MDWATCH" watch >/dev/null 2>&1; rc=$?
 check "large LAMMPS log does not abort the pass" "rc=$rc $(events)" "rc=0 603_STARTED "
 
+# probe=NAME: a user probe drives rate= and adds its keys to SLOW and terminal events
+setup
+mkdir -p "$T/w" "$HOME/.config/mdwatch/probes.d"
+cat > "$HOME/.config/mdwatch/probes.d/counter" <<'SH'
+#!/usr/bin/env bash
+[[ $1 == progress ]] && printf 'step=%s\nlog=%s\nphase=md\n' "$(cat "$2/progress")" "$2/progress"
+[[ $1 == final ]] && echo "frames=7"
+SH
+chmod +x "$HOME/.config/mdwatch/probes.d/counter"
+echo 100 > "$T/w/progress"
+printf '%s\n' "610|RUNNING|gmx|n1|30:00|4:00:00|$T/w|None||mdwatch:rate=10,probe=counter" \
+    "611|RUNNING|typo|n2|30:00|4:00:00|$T/w|None||mdwatch:rate=10,probe=nosuch" > "$FAKE_DIR/squeue.txt"
+watch; backdate "$MDWATCH_STATE_DIR/jobs/610.rate"; echo 200 > "$T/w/progress"; watch; watch
+f=$(ls "$MDWATCH_STATE_DIR"/events/*610_SLOW.json 2>/dev/null)
+check "user probe drives SLOW and adds its keys" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["phase"], e["log"].endswith("progress"))' "$f" 2>&1)" "md True"
+check "unknown probe is reported once" "$(grep -c "unknown probe 'nosuch'" "$MDWATCH_STATE_DIR/warnings.log")" "1"
+: > "$FAKE_DIR/squeue.txt"
+echo "610|COMPLETED|gmx|00:30:00|n1|0:0|$T/w|$T/w/o|$T/w/e|04:00:00|01:00:00|4|4G|mdwatch:rate=10,probe=counter" > "$FAKE_DIR/sacct.txt"
+watch
+f=$(ls "$MDWATCH_STATE_DIR"/events/*610_FINISHED.json)
+check "probe final keys reach the terminal event" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["frames"])' "$f")" "7"
+
 # lammps tag: terminal event carries the load-imbalance figures of the timing breakdown
 setup
 mkdir -p "$T/w"
