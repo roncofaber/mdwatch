@@ -100,7 +100,7 @@ A probe teaches mdwatch to read one program's output. It is an executable named 
 | Call | Prints |
 |---|---|
 | `NAME progress DIR...` | `step=N`, a counter that grows as the run advances (timesteps, frames, SCF cycles), and `log=PATH`, the file it read (a new file starts a new measurement); optionally `target=N`, the step the run ends at, and `stop_after=S`, the seconds after job start at which the program stops itself; any other keys are added to `SLOW` and `SHORT_OF_TARGET` |
-| `NAME final DIR...` | keys added to the job's terminal event; `MDWATCH_JOB_STATE`, `MDWATCH_JOB_STDOUT` and `MDWATCH_JOB_STDERR` are set |
+| `NAME final DIR...` | keys added to the job's terminal event; `MDWATCH_JOB_ID`, `MDWATCH_JOB_STATE`, `MDWATCH_JOB_STDOUT` and `MDWATCH_JOB_STDERR` are set |
 
 A probe prints nothing when it finds no data, must finish within `MDWATCH_PROBE_TIMEOUT` seconds (default 20) and may be written in any language. An unknown probe name is listed by `mdwatch status`. Shipped probes: `lammps`.
 

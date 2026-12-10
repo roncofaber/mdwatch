@@ -37,7 +37,7 @@
 
 set -euo pipefail
 
-VERSION="0.10.0"
+VERSION="0.10.1"
 
 MDWATCH_STATE_DIR="${MDWATCH_STATE_DIR:-$HOME/.local/state/mdwatch}"
 MDWATCH_CONFIG="${MDWATCH_CONFIG:-$HOME/.config/mdwatch/config.env}"
@@ -550,7 +550,7 @@ finish_jobs() {
                     timestamp|cluster|user|jobid|name|state|tags) ;;
                     *) final+=("${kv%%=*}" "${kv#*=}") ;;
                 esac
-            done < <(MDWATCH_JOB_STATE="$state" MDWATCH_JOB_STDOUT="$stdout" MDWATCH_JOB_STDERR="$stderr" \
+            done < <(MDWATCH_JOB_ID="$jobid" MDWATCH_JOB_STATE="$state" MDWATCH_JOB_STDOUT="$stdout" MDWATCH_JOB_STDERR="$stderr" \
                 run_probe "$probe" final "$workdir" "$(tag_value "$tags" watch)")
         fi
         fire "$(emit_event "$jobid" "$name" "$state" exitcode "$exitcode" node "$node" elapsed "$elapsed" \

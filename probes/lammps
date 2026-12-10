@@ -101,6 +101,10 @@ lammps_error() {
 }
 
 log=$(newest_log "$@")
+# a chained job starts its own log as the previous one ends: the final report reads the job's own log
+if [[ $mode == final && -n ${MDWATCH_JOB_ID:-} ]]; then
+    for d in "$@"; do [[ -n $d && -s $d/log.$MDWATCH_JOB_ID.lammps ]] && { log=$d/log.$MDWATCH_JOB_ID.lammps; break; }; done
+fi
 [[ -n "$log" ]] || exit 0
 case "$mode" in
     progress)
