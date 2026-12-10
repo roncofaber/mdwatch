@@ -4,6 +4,8 @@
 #             target=N      final step of the last "run N [upto]" (start step + N without upto)
 #             stop_after=S  seconds after which "timer timeout" stops the run
 #   final:    lammps_log=PATH pair_varavg= kspace_varavg= max_over_avg=   (last MPI timing breakdown)
+#             for a job that did not finish: lammps_error= (the log's ERROR line, or why there is none),
+#             lammps_last_thermo= (step, temperature, bond energy and pressure of the last thermo output)
 set -uo pipefail
 depth="${MDWATCH_SCAN_DEPTH:-4}"
 mode="${1:-}"; shift || true
@@ -65,6 +67,39 @@ imbalance() {
         END { if (pv != "" || kv != "") printf "pair_varavg=%s\nkspace_varavg=%s\nmax_over_avg=%.2f\n", pv, kv, ratio }'
 }
 
+# Step, Temp, E_bond, PotEng and Press of the last thermo output, multi or one-line style
+last_thermo() {
+    tail -c 2000000 "$1" 2>/dev/null | awk '
+        /^-+ Step +[0-9]+ / { delete v; v["Step"] = $3; multi = 1; n = 0; next }
+        multi && / = / { for (i = 1; i < NF; i++) if ($(i + 1) == "=") v[$i] = $(i + 2); next }
+        $1 == "Step" { nh = split($0, hdr); multi = 0; next }
+        nh && NF == nh && $1 ~ /^[0-9]+$/ { delete v; for (i = 1; i <= nh; i++) v[hdr[i]] = $i; next }
+        { multi = 0 }
+        END {
+            split("Step Temp E_bond PotEng Press", k)
+            for (i = 1; i <= 5; i++) if (k[i] in v) out = out (out == "" ? "" : " ") k[i] "=" v[k[i]]
+            print out
+        }'
+}
+
+# Error::one on a rank other than 0 writes "ERROR on proc N" only to the screen; with -screen none it is lost
+# and the stdout holds only Open MPI's MPI_ABORT banner
+lammps_error() {
+    local log=$1 err rank
+    err=$(grep -m1 -E '^ERROR' "$log" 2>/dev/null)
+    [[ -z "$err" && -n "${MDWATCH_JOB_STDOUT:-}${MDWATCH_JOB_STDERR:-}" ]] && \
+        err=$(cat ${MDWATCH_JOB_STDOUT:+"$MDWATCH_JOB_STDOUT"} ${MDWATCH_JOB_STDERR:+"$MDWATCH_JOB_STDERR"} 2>/dev/null | grep -m1 -E '^ERROR')
+    if [[ -n "$err" ]]; then
+        printf 'lammps_error=%s\n' "${err:0:300}"
+        return
+    fi
+    rank=$(cat ${MDWATCH_JOB_STDOUT:+"$MDWATCH_JOB_STDOUT"} ${MDWATCH_JOB_STDERR:+"$MDWATCH_JOB_STDERR"} 2>/dev/null \
+        | grep -m1 -oE 'MPI_ABORT was invoked on rank [0-9]+' | grep -oE '[0-9]+$')
+    if [[ -n "$rank" && "$rank" != 0 ]]; then
+        printf 'lammps_error=%s\n' "message lost: rank $rank called MPI_ABORT with no ERROR line in the log or job output, as when lmp runs with -screen none (drop it to keep errors from every rank); likely an Error::one on that rank (PPPM atom out of range, bond atoms missing, SHAKE or RATTLE failure, lost atom)"
+    fi
+}
+
 log=$(newest_log "$@")
 [[ -n "$log" ]] || exit 0
 case "$mode" in
@@ -72,7 +107,11 @@ case "$mode" in
         step=$(last_step "$log")
         [[ -n "$step" ]] && { printf 'step=%s\nlog=%s\nlammps_log=%s\n' "$step" "$log" "$log"; run_target "$log"; } ;;
     final)
-        printf 'lammps_log=%s\n' "$log"; imbalance "$log" ;;
+        printf 'lammps_log=%s\n' "$log"; imbalance "$log"
+        if [[ -n "${MDWATCH_JOB_STATE:-}" && "$MDWATCH_JOB_STATE" != FINISHED ]]; then
+            lammps_error "$log"
+            th=$(last_thermo "$log"); [[ -n "$th" ]] && printf 'lammps_last_thermo=%s\n' "$th"
+        fi ;;
     *) echo "usage: lammps progress|final DIR..." >&2; exit 2 ;;
 esac
 exit 0

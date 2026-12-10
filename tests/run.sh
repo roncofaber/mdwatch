@@ -152,6 +152,9 @@ setup
 echo "950|FAILED|w|00:00:01|n1|1:0|$T/w|||00:10:00|0:01|1|1G|" > "$FAKE_DIR/sacct.txt"
 out=$("$MDWATCH" wait 950 --timeout 5); rc=$?
 check "wait reports failure" "$out rc=$rc" "950 FAILED rc=1"
+out=$("$MDWATCH" wait 951 950 --fail-fast --timeout 30 2>&1); rc=$?
+check "wait --fail-fast returns on the first failure" "$out rc=$rc" "950 FAILED
+still waiting on: 951  rc=1"
 
 # wait survives a transient sacct failure instead of dying silently
 setup
@@ -285,6 +288,20 @@ echo "700|COMPLETED|md|00:30:00|n1|0:0|$T/w|$T/w/o|$T/w/e|01:00:00|01:00:00|4|4G
 watch
 f=$(ls "$MDWATCH_STATE_DIR"/events/*700_FINISHED.json)
 check "FINISHED carries imbalance figures" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["pair_varavg"], e["kspace_varavg"], e["max_over_avg"])' "$f")" "738.9 584 2.39"
+
+# a LAMMPS error on a non-root rank leaves only the MPI_ABORT banner: the FAILED event says so
+lmplog "$T/w/log.lammps" 15000
+printf 'MPI_ABORT was invoked on rank 204 in communicator MPI_COMM_WORLD\n' > "$T/w/o"
+echo "701|RUNNING|md|n1|5:00|1:00:00|$T/w|None||mdwatch:lammps" > "$FAKE_DIR/squeue.txt"
+watch
+: > "$FAKE_DIR/squeue.txt"
+echo "701|FAILED|md|00:30:00|n1|1:0|$T/w|$T/w/o|$T/w/e|01:00:00|01:00:00|4|4G|mdwatch:lammps" > "$FAKE_DIR/sacct.txt"
+watch
+f=$(ls "$MDWATCH_STATE_DIR"/events/*701_FAILED.json)
+printf 'ERROR on proc 204: Out of range atoms - cannot compute PPPM (src/KSPACE/pppm.cpp:1936)\n' >> "$T/w/o"
+MDWATCH_JOB_STATE=FAILED MDWATCH_JOB_STDOUT="$T/w/o" "$here/../probes/lammps" final "$T/w" > "$T/p.out"
+check "an all-rank ERROR line in the job output is reported" "$(grep -c '^lammps_error=ERROR on proc 204: Out of range' "$T/p.out")" "1"
+check "FAILED names a lost non-root error and the last thermo" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["lammps_error"][:32], "|", e["lammps_last_thermo"])' "$f")" "message lost: rank 204 called MP | Step=15000 Temp=301 PotEng=-1.1"
 
 # finished jobs are forgotten after MDWATCH_KEEP_HOURS
 setup
