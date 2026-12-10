@@ -10,7 +10,8 @@
 #   mdwatch events [N]                  show the last N events
 #   mdwatch show JOBID [LINES]          event JSON, workdir and tails of the job's stdout/stderr
 #   mdwatch wait JOBID... [--timeout S] block until the jobs end; exit 0 if all FINISHED,
-#                                       1 if any ended otherwise, 124 on timeout
+#                                       1 if any ended otherwise, 124 on timeout; --any returns when the
+#                                       first job ends, --fail-fast when one ends other than FINISHED
 #   mdwatch status                      show watcher configuration
 #   mdwatch install                     create dirs, config, hooks, cron or systemd timer
 #   mdwatch daemon                      foreground poll loop (last-resort scheduler)
@@ -36,7 +37,7 @@
 
 set -euo pipefail
 
-VERSION="0.9.0"
+VERSION="0.10.0"
 
 MDWATCH_STATE_DIR="${MDWATCH_STATE_DIR:-$HOME/.local/state/mdwatch}"
 MDWATCH_CONFIG="${MDWATCH_CONFIG:-$HOME/.config/mdwatch/config.env}"
@@ -549,7 +550,8 @@ finish_jobs() {
                     timestamp|cluster|user|jobid|name|state|tags) ;;
                     *) final+=("${kv%%=*}" "${kv#*=}") ;;
                 esac
-            done < <(run_probe "$probe" final "$workdir" "$(tag_value "$tags" watch)")
+            done < <(MDWATCH_JOB_STATE="$state" MDWATCH_JOB_STDOUT="$stdout" MDWATCH_JOB_STDERR="$stderr" \
+                run_probe "$probe" final "$workdir" "$(tag_value "$tags" watch)")
         fi
         fire "$(emit_event "$jobid" "$name" "$state" exitcode "$exitcode" node "$node" elapsed "$elapsed" \
             timelimit "$limit" time_used "$time_used" cpus "$ncpu" cpu_efficiency "$cpu_eff" \
@@ -687,14 +689,16 @@ terminal_state() {
 }
 
 cmd_wait() {
-    local ids=() timeout=0
+    local ids=() timeout=0 stop_on=""
     while (( $# )); do
         case "$1" in
             --timeout) timeout="$2"; shift 2 ;;
+            --any) stop_on=any; shift ;;
+            --fail-fast) stop_on=fail; shift ;;
             *) ids+=("${1%%.*}"); shift ;;
         esac
     done
-    (( ${#ids[@]} )) || { echo "usage: mdwatch wait JOBID... [--timeout SECONDS]" >&2; return 2; }
+    (( ${#ids[@]} )) || { echo "usage: mdwatch wait JOBID... [--timeout SECONDS] [--any|--fail-fast]" >&2; return 2; }
     load_config
     local start=$SECONDS id s rc=0
     declare -A done_state=()
@@ -706,6 +710,10 @@ cmd_wait() {
             done_state[$id]=$s
             echo "$id $s"
             [[ "$s" == FINISHED ]] || rc=1
+            if [[ $stop_on == any || ( $stop_on == fail && $s != FINISHED ) ]] && (( ${#done_state[@]} < ${#ids[@]} )); then
+                echo "still waiting on: $(for j in "${ids[@]}"; do [[ -n "${done_state[$j]:-}" ]] || printf '%s ' "$j"; done)" >&2
+                return "$rc"
+            fi
         done
         (( ${#done_state[@]} == ${#ids[@]} )) && return "$rc"
         (( timeout > 0 && SECONDS - start >= timeout )) && { echo "timeout after ${timeout}s" >&2; return 124; }

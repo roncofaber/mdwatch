@@ -20,7 +20,7 @@ mdwatch status
 |---|---|
 | `mdwatch events [N]` | last N events, one line each |
 | `mdwatch show JOBID [LINES]` | the job's latest event, workdir, and the tail of its stdout/stderr |
-| `mdwatch wait JOBID... [--timeout S]` | block until the jobs end; exit 0 if all finished, 1 otherwise, 124 on timeout |
+| `mdwatch wait JOBID... [--timeout S] [--any\|--fail-fast]` | block until the jobs end; exit 0 if all finished, 1 otherwise, 124 on timeout. `--any` returns when the first job ends, `--fail-fast` when one ends other than FINISHED; the jobs still running are listed on stderr |
 | `mdwatch status` | configuration and scheduler state |
 | `mdwatch watch` | one poll pass (the scheduler runs this) |
 | `mdwatch install` / `remove` | schedule or unschedule the watcher |
@@ -100,7 +100,7 @@ A probe teaches mdwatch to read one program's output. It is an executable named 
 | Call | Prints |
 |---|---|
 | `NAME progress DIR...` | `step=N`, a counter that grows as the run advances (timesteps, frames, SCF cycles), and `log=PATH`, the file it read (a new file starts a new measurement); optionally `target=N`, the step the run ends at, and `stop_after=S`, the seconds after job start at which the program stops itself; any other keys are added to `SLOW` and `SHORT_OF_TARGET` |
-| `NAME final DIR...` | keys added to the job's terminal event |
+| `NAME final DIR...` | keys added to the job's terminal event; `MDWATCH_JOB_STATE`, `MDWATCH_JOB_STDOUT` and `MDWATCH_JOB_STDERR` are set |
 
 A probe prints nothing when it finds no data, must finish within `MDWATCH_PROBE_TIMEOUT` seconds (default 20) and may be written in any language. An unknown probe name is listed by `mdwatch status`. Shipped probes: `lammps`.
 
