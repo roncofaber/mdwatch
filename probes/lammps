@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # mdwatch probe for LAMMPS. Usage: lammps progress|final DIR...
 #   progress: step=N log=PATH lammps_log=PATH   (last thermo step of the newest LAMMPS log)
+#             target=N      final step of the last "run N [upto]" (start step + N without upto)
+#             stop_after=S  seconds after which "timer timeout" stops the run
 #   final:    lammps_log=PATH pair_varavg= kspace_varavg= max_over_avg=   (last MPI timing breakdown)
 set -uo pipefail
 depth="${MDWATCH_SCAN_DEPTH:-4}"
@@ -30,6 +32,28 @@ last_step() {
         END { if (found != "") print found }'
 }
 
+# target step and timer limit, from the echoed input over the whole log (the run line is near the top)
+run_target() {
+    awk '
+        /^New timer settings:/ {
+            stop = ""
+            if (match($0, /timeout=[0-9:]+/)) {
+                n = split(substr($0, RSTART + 8, RLENGTH - 8), a, ":"); s = 0
+                for (i = 1; i <= n; i++) s = s * 60 + a[i]
+                stop = s
+            }
+        }
+        /^run[ \t]+[0-9]+/ { n = $2; upto = ($0 ~ /[ \t]upto([ \t]|$)/); start = ""; want = !upto; next }
+        want && /^-+ Step +[0-9]+ / { start = $3; want = 0; next }
+        want && $1 == "Step" { hdr = 1; next }
+        want && hdr && $1 ~ /^[0-9]+$/ { start = $1; want = 0; hdr = 0 }
+        END {
+            if (n != "" && upto) print "target=" n
+            else if (n != "" && start != "") print "target=" start + n
+            if (stop != "") print "stop_after=" stop
+        }' "$1" 2>/dev/null
+}
+
 imbalance() {
     tail -c 2000000 "$1" 2>/dev/null | awk -F'|' '
         /^MPI task timing breakdown/ { pv = kv = ""; ratio = 0; next }
@@ -46,7 +70,7 @@ log=$(newest_log "$@")
 case "$mode" in
     progress)
         step=$(last_step "$log")
-        [[ -n "$step" ]] && printf 'step=%s\nlog=%s\nlammps_log=%s\n' "$step" "$log" "$log" ;;
+        [[ -n "$step" ]] && { printf 'step=%s\nlog=%s\nlammps_log=%s\n' "$step" "$log" "$log"; run_target "$log"; } ;;
     final)
         printf 'lammps_log=%s\n' "$log"; imbalance "$log" ;;
     *) echo "usage: lammps progress|final DIR..." >&2; exit 2 ;;

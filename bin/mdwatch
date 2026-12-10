@@ -17,7 +17,8 @@
 #   mdwatch remove                      remove cron/timer (state is kept)
 #   mdwatch version
 #
-# Events: SUBMITTED STARTED REQUEUED PENDING_TOO_LONG DEPENDENCY_NEVER_SATISFIED NEAR_TIMEOUT STALLED SLOW,
+# Events: SUBMITTED STARTED REQUEUED PENDING_TOO_LONG DEPENDENCY_NEVER_SATISFIED NEAR_TIMEOUT STALLED SLOW
+# SHORT_OF_TARGET,
 # then one terminal state:
 # FINISHED FAILED TIMEOUT CANCELLED OUT_OF_MEMORY NODE_FAIL PREEMPTED BOOT_FAIL DEADLINE.
 #
@@ -28,13 +29,14 @@
 #   pend_warn=DUR|PCT%[:MIN[:MAX]]|off  PENDING_TOO_LONG after DUR (N hours, Nh or Nm) or PCT % of the
 #                          time limit pending, not counting Dependency/BeginTime waits
 #   rate=STEPS_PER_S       SLOW when the job's probe reports progress more than MDWATCH_RATE_DROP % slower
+#   target[=STEP]          SHORT_OF_TARGET when the run is projected to stop before its target step
 #   probe=NAME             progress probe for rate= and the terminal event (default lammps); see probes/
 #   lammps                 same as probe=lammps: LAMMPS load-imbalance figures in the terminal event
 #   any other key=value is passed to hooks in the "tags" field (e.g. agent=off)
 
 set -euo pipefail
 
-VERSION="0.7.0"
+VERSION="0.8.0"
 
 MDWATCH_STATE_DIR="${MDWATCH_STATE_DIR:-$HOME/.local/state/mdwatch}"
 MDWATCH_CONFIG="${MDWATCH_CONFIG:-$HOME/.config/mdwatch/config.env}"
@@ -56,7 +58,7 @@ load_config() {
     MDWATCH_CLUSTERS="${MDWATCH_CLUSTERS:-}"
     MDWATCH_NTFY_TOPIC="${MDWATCH_NTFY_TOPIC:-}"
     MDWATCH_NTFY_URL="${MDWATCH_NTFY_URL:-https://ntfy.sh}"
-    MDWATCH_NTFY_STATES="${MDWATCH_NTFY_STATES:-STARTED REQUEUED PENDING_TOO_LONG DEPENDENCY_NEVER_SATISFIED NEAR_TIMEOUT STALLED SLOW $TERMINAL_EVENTS}"
+    MDWATCH_NTFY_STATES="${MDWATCH_NTFY_STATES:-STARTED REQUEUED PENDING_TOO_LONG DEPENDENCY_NEVER_SATISFIED NEAR_TIMEOUT STALLED SLOW SHORT_OF_TARGET $TERMINAL_EVENTS}"
     MDWATCH_PEND_WARN="${MDWATCH_PEND_WARN:-}"
     MDWATCH_PROBES_DIR="${MDWATCH_PROBES_DIR:-$HOME/.config/mdwatch/probes.d}"
     MDWATCH_PROBE_TIMEOUT="${MDWATCH_PROBE_TIMEOUT:-20}"
@@ -190,7 +192,7 @@ queue_notify() {
     [[ " $MDWATCH_NTFY_STATES " == *" $state "* || "$policy" == high ]] || return 0
     local prio=3
     case "$state" in
-        FAILED|TIMEOUT|OUT_OF_MEMORY|NODE_FAIL|BOOT_FAIL|STALLED|PENDING_TOO_LONG|SLOW) prio=4 ;;
+        FAILED|TIMEOUT|OUT_OF_MEMORY|NODE_FAIL|BOOT_FAIL|STALLED|PENDING_TOO_LONG|DEPENDENCY_NEVER_SATISFIED|SLOW|SHORT_OF_TARGET) prio=4 ;;
         STARTED|SUBMITTED) prio=2 ;;
     esac
     [[ "$policy" == high && $prio -lt 4 ]] && prio=4
@@ -311,14 +313,14 @@ check_running() {
         fi
     fi
     K_FLAGS[$jobid]=$flags
-    check_rate "$jobid" "$name" "$elapsed" "$workdir" "$node" "$tags"
+    check_rate "$jobid" "$name" "$elapsed" "$limit" "$workdir" "$node" "$tags"
 }
 
 # probe for a job: probe=NAME, else the built-in lammps probe for jobs tagged rate= or lammps
 job_probe() {
     local p
     p=$(tag_value "$1" probe)
-    [[ -z "$p" ]] && { tag_set "$1" lammps || [[ -n "$(tag_value "$1" rate)" ]]; } && p=lammps
+    [[ -z "$p" ]] && { tag_set "$1" lammps || tag_set "$1" target || [[ -n "$(tag_value "$1" rate)$(tag_value "$1" target)" ]]; } && p=lammps
     printf '%s' "$p"
 }
 
@@ -340,38 +342,72 @@ run_probe() {
         | grep -E '^[a-z][a-z0-9_]*=' | head -n 50 || true
 }
 
-# SLOW once per job for jobs tagged rate=STEPS_PER_S: progress steps reported by the job's probe over
-# MDWATCH_RATE_WINDOW minutes, after warm-up
+# measures the progress rate reported by the job's probe over MDWATCH_RATE_WINDOW minutes, after warm-up.
+# SLOW once for jobs tagged rate=STEPS_PER_S when the rate drops; SHORT_OF_TARGET once for jobs tagged
+# target (or target=STEP) when two measurements in a row project the job to stop before its target step
 check_rate() {
-    local jobid="$1" name="$2" elapsed="$3" workdir="$4" node="$5" tags="$6"
-    local expected log="" step="" file blog bt bs rate kv extra=()
+    local jobid="$1" name="$2" elapsed="$3" limit="$4" workdir="$5" node="$6" tags="$7"
+    local expected target_tag="" want_slow=0 want_target=0 flags="${K_FLAGS[$jobid]:-}"
+    local log="" step="" target="" stop_after="" file blog="" bt="" bs="" rate kv extra=()
     expected=$(tag_value "$tags" rate)
-    [[ "$expected" =~ ^[0-9]+([.][0-9]+)?$ ]] || return 0
-    has_flag "${K_FLAGS[$jobid]:-}" slow && return 0
+    [[ "$expected" =~ ^[0-9]+([.][0-9]+)?$ ]] && ! has_flag "$flags" slow && want_slow=1
+    target_tag=$(tag_value "$tags" target)
+    { tag_set "$tags" target || [[ -n "$target_tag" ]]; } && ! has_flag "$flags" short && want_target=1
+    (( want_slow || want_target )) || return 0
     (( $(to_seconds "$elapsed") >= MDWATCH_RATE_WARMUP * 60 )) || return 0
+    file="$MDWATCH_STATE_DIR/jobs/$jobid.rate"
+    if [[ -s "$file" ]]; then
+        IFS='|' read -r blog bt bs < "$file" || true
+        [[ "$bt" =~ ^[0-9]+$ ]] && (( NOW - bt < MDWATCH_RATE_WINDOW * 60 )) && return 0
+    fi
     while IFS= read -r kv; do
         case "${kv%%=*}" in
             step) step=${kv#*=} ;;
             log) log=${kv#*=} ;;
+            target) target=${kv#*=}; extra+=(target "$target") ;;
+            stop_after) stop_after=${kv#*=}; extra+=(stop_after "$stop_after") ;;
             *) extra+=("${kv%%=*}" "${kv#*=}") ;;
         esac
     done < <(run_probe "$(job_probe "$tags")" progress "$workdir" "$(tag_value "$tags" watch)")
     [[ -n "$log" && "$step" =~ ^[0-9]+$ ]] || return 0
-    file="$MDWATCH_STATE_DIR/jobs/$jobid.rate"
     mkdir -p "$MDWATCH_STATE_DIR/jobs"
-    if [[ -s "$file" ]] && IFS='|' read -r blog bt bs < "$file" && [[ "$blog" == "$log" ]] && (( step >= bs )); then
-        (( NOW - bt >= MDWATCH_RATE_WINDOW * 60 )) || return 0
-        printf '%s|%s|%s\n' "$log" "$NOW" "$step" > "$file"
-        (( step > bs )) || return 0
-        rate=$(awk -v d=$(( step - bs )) -v t=$(( NOW - bt )) 'BEGIN { printf "%.2f", d / t }')
-        awk -v r="$rate" -v x="$expected" -v p="$MDWATCH_RATE_DROP" 'BEGIN { exit !(r < x * (100 - p) / 100) }' || return 0
+    printf '%s|%s|%s\n' "$log" "$NOW" "$step" > "$file"
+    [[ "$blog" == "$log" && "$bs" =~ ^[0-9]+$ ]] && (( step > bs )) || return 0
+    rate=$(awk -v d=$(( step - bs )) -v t=$(( NOW - bt )) 'BEGIN { printf "%.2f", d / t }')
+
+    if (( want_slow )) && awk -v r="$rate" -v x="$expected" -v p="$MDWATCH_RATE_DROP" 'BEGIN { exit !(r < x * (100 - p) / 100) }'; then
         fire "$(emit_event "$jobid" "$name" SLOW node "$node" elapsed "$elapsed" rate "$rate" expected_rate "$expected" \
             log "$log" ${extra[@]+"${extra[@]}"} workdir "$workdir" tags "$tags")" SLOW
         queue_notify "$jobid" "$name" SLOW "on $node: $rate steps/s, expected $expected" "$tags"
-        K_FLAGS[$jobid]=$(add_flag "${K_FLAGS[$jobid]:-}" slow)
-    else
-        printf '%s|%s|%s\n' "$log" "$NOW" "$step" > "$file"
+        flags=$(add_flag "$flags" slow)
     fi
+
+    [[ "$target_tag" =~ ^[0-9]+$ ]] && target=$target_tag
+    if (( want_target )) && [[ "$target" =~ ^[0-9]+$ ]] && (( target > step )); then
+        local e left projected
+        e=$(to_seconds "$elapsed"); left=$(( $(to_seconds "$limit") - e ))
+        (( $(to_seconds "$limit") > 0 )) || left=""
+        if [[ "$stop_after" =~ ^[0-9]+$ ]] && { [[ -z "$left" ]] || (( stop_after - e < left )); }; then
+            left=$(( stop_after - e ))
+        fi
+        if [[ -n "$left" ]] && (( left > 0 )); then
+            projected=$(awk -v s="$step" -v r="$rate" -v l="$left" 'BEGIN { printf "%d", s + r * l }')
+            if (( projected >= target )); then
+                flags=$(del_flag "$flags" shortonce)
+            elif ! has_flag "$flags" shortonce; then
+                flags=$(add_flag "$flags" shortonce)
+            else
+                local needed
+                needed=$(awk -v d=$(( target - step )) -v r="$rate" 'BEGIN { printf "%d", d / r }')
+                fire "$(emit_event "$jobid" "$name" SHORT_OF_TARGET node "$node" elapsed "$elapsed" timelimit "$limit" \
+                    step "$step" rate "$rate" projected_step "$projected" remaining_seconds "$left" needed_seconds "$needed" \
+                    log "$log" ${extra[@]+"${extra[@]}"} workdir "$workdir" tags "$tags")" SHORT_OF_TARGET
+                queue_notify "$jobid" "$name" SHORT_OF_TARGET "on $node: will stop near step $projected of $target at $rate steps/s" "$tags"
+                flags=$(add_flag "$(del_flag "$flags" shortonce)" short)
+            fi
+        fi
+    fi
+    K_FLAGS[$jobid]=$flags
 }
 
 # the timer's stderr is often unreadable (journal), so warnings also go to a file that status shows
@@ -708,7 +744,7 @@ cmd_install() {
 # MDWATCH_CLUSTERS=            # squeue/sacct -M value; empty = local cluster
 # MDWATCH_NTFY_TOPIC=          # ntfy topic for push notifications; pick an unguessable name
 # MDWATCH_NTFY_URL=https://ntfy.sh
-# MDWATCH_NTFY_STATES="STARTED REQUEUED PENDING_TOO_LONG DEPENDENCY_NEVER_SATISFIED NEAR_TIMEOUT STALLED SLOW FINISHED FAILED TIMEOUT CANCELLED OUT_OF_MEMORY NODE_FAIL PREEMPTED BOOT_FAIL DEADLINE"
+# MDWATCH_NTFY_STATES="STARTED REQUEUED PENDING_TOO_LONG DEPENDENCY_NEVER_SATISFIED NEAR_TIMEOUT STALLED SLOW SHORT_OF_TARGET FINISHED FAILED TIMEOUT CANCELLED OUT_OF_MEMORY NODE_FAIL PREEMPTED BOOT_FAIL DEADLINE"
 # MDWATCH_WALLTIME_WARN=90     # NEAR_TIMEOUT at this percent of the time limit (per job: walltime_warn=)
 # MDWATCH_PEND_WARN=           # default pend_warn for every job, e.g. 25%:1h:12h; empty = only tagged jobs
 # MDWATCH_PROBES_DIR=~/.config/mdwatch/probes.d   # user progress probes, searched before the shipped ones

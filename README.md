@@ -37,6 +37,7 @@ mdwatch status
 | `NEAR_TIMEOUT` | elapsed time passed `MDWATCH_WALLTIME_WARN` percent of the limit (default 90, per job `walltime_warn`) |
 | `STALLED` | running job produced no output for the stall window (opt-in, see below) |
 | `SLOW` | a `rate=` job's probe reported progress more than `MDWATCH_RATE_DROP` percent slower than expected (opt-in, see below); carries `node`, `rate`, `expected_rate`, `log` and the probe's own keys (`lammps_log` for LAMMPS) |
+| `SHORT_OF_TARGET` | a `target` job will stop before its target step: two measurements in a row project, at the measured rate, a final step below the target within the time left (walltime, or the probe's `stop_after` if sooner) (opt-in, see below); carries `step`, `target`, `rate`, `projected_step`, `remaining_seconds`, `needed_seconds` |
 | `FINISHED`, `FAILED`, `TIMEOUT`, `CANCELLED`, `OUT_OF_MEMORY`, `NODE_FAIL`, `PREEMPTED`, `BOOT_FAIL`, `DEADLINE` | terminal state from accounting |
 
 Terminal events of jobs with a probe also carry the keys of its `final` report (see [Probes](#probes)). For LAMMPS (jobs tagged `lammps`, or `rate=` without `probe=`) these are `lammps_log` and the load imbalance of its last "MPI task timing breakdown": `pair_varavg`, `kspace_varavg` (%varavg) and `max_over_avg` (largest max/avg time of the two). A slow or unhealthy node shows as high values.
@@ -84,6 +85,7 @@ sbatch --comment=mdwatch:stall=30,notify=high job.sh
 | `walltime_warn=PCT` / `walltime_warn=off` | NEAR_TIMEOUT at PCT percent of the limit, or never (e.g. for segments that stop themselves before the limit) |
 | `pend_warn=DUR` / `pend_warn=PCT%[:MIN[:MAX]]` / `pend_warn=off` | emit `PENDING_TOO_LONG` once when the job has pended DUR (`N` or `Nh` hours, `Nm` minutes) or PCT percent of its time limit, clamped to MIN and MAX, since it became eligible; e.g. `pend_warn=25%:1h:12h`. Time spent waiting on a dependency (`Dependency`) or a `--begin` time (`BeginTime`) does not count. An invalid value disables the warning for that job and is listed by `mdwatch status`; `off` overrides `MDWATCH_PEND_WARN` |
 | `rate=STEPS_PER_S` | after `MDWATCH_RATE_WARMUP` minutes, measure the progress rate reported by the job's probe (default `lammps`: timesteps of the newest LAMMPS log under the workdir or `watch=` path) over `MDWATCH_RATE_WINDOW` minutes; emit `SLOW` once if it is more than `MDWATCH_RATE_DROP` percent below STEPS_PER_S. Set it below the spread of healthy nodes |
+| `target` / `target=STEP` | emit `SHORT_OF_TARGET` once if the run will not reach its target step: the probe's `target` (LAMMPS: the last `run N [upto]`), or STEP. Needs no expected rate. Use it on runs that must finish in this job, not on intermediate segments of a chain |
 | `probe=NAME` | progress probe for `rate=` and the terminal event (see [Probes](#probes)) |
 | `lammps` | same as `probe=lammps` without `rate=`: load-imbalance figures in the terminal event |
 | `notify=off` / `notify=high` | suppress, or always send at high priority |
@@ -97,7 +99,7 @@ A probe teaches mdwatch to read one program's output. It is an executable named 
 
 | Call | Prints |
 |---|---|
-| `NAME progress DIR...` | `step=N`, a counter that grows as the run advances (timesteps, frames, SCF cycles), and `log=PATH`, the file it read (a new file starts a new measurement); any other keys are added to `SLOW` |
+| `NAME progress DIR...` | `step=N`, a counter that grows as the run advances (timesteps, frames, SCF cycles), and `log=PATH`, the file it read (a new file starts a new measurement); optionally `target=N`, the step the run ends at, and `stop_after=S`, the seconds after job start at which the program stops itself; any other keys are added to `SLOW` and `SHORT_OF_TARGET` |
 | `NAME final DIR...` | keys added to the job's terminal event |
 
 A probe prints nothing when it finds no data, must finish within `MDWATCH_PROBE_TIMEOUT` seconds (default 20) and may be written in any language. An unknown probe name is listed by `mdwatch status`. Shipped probes: `lammps`.
@@ -124,7 +126,7 @@ Examples in `examples/`:
 MDWATCH_CLUSTERS=           # squeue/sacct -M value; empty = local cluster
 MDWATCH_NTFY_TOPIC=         # enables pushes; choose an unguessable topic name
 MDWATCH_NTFY_URL=https://ntfy.sh
-MDWATCH_NTFY_STATES="STARTED REQUEUED PENDING_TOO_LONG DEPENDENCY_NEVER_SATISFIED NEAR_TIMEOUT STALLED SLOW FINISHED FAILED TIMEOUT ..."
+MDWATCH_NTFY_STATES="STARTED REQUEUED PENDING_TOO_LONG DEPENDENCY_NEVER_SATISFIED NEAR_TIMEOUT STALLED SLOW SHORT_OF_TARGET FINISHED FAILED TIMEOUT ..."
 MDWATCH_WALLTIME_WARN=90    # percent of the time limit for NEAR_TIMEOUT
 MDWATCH_PEND_WARN=          # default pend_warn for every job, e.g. 25%:1h:12h; empty = only tagged jobs
 MDWATCH_PROBES_DIR=~/.config/mdwatch/probes.d   # user probes, searched before the shipped ones
