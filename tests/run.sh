@@ -290,7 +290,7 @@ f=$(ls "$MDWATCH_STATE_DIR"/events/*700_FINISHED.json)
 check "FINISHED carries imbalance figures" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["pair_varavg"], e["kspace_varavg"], e["max_over_avg"])' "$f")" "738.9 584 2.39"
 
 # a LAMMPS error on a non-root rank leaves only the MPI_ABORT banner: the FAILED event says so
-lmplog "$T/w/log.lammps" 15000
+lmplog "$T/w/log.701.lammps" 15000; sleep 1; lmplog "$T/w/log.702.lammps" 10  # chained next segment, newer
 printf 'MPI_ABORT was invoked on rank 204 in communicator MPI_COMM_WORLD\n' > "$T/w/o"
 echo "701|RUNNING|md|n1|5:00|1:00:00|$T/w|None||mdwatch:lammps" > "$FAKE_DIR/squeue.txt"
 watch
