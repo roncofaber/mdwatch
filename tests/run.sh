@@ -215,6 +215,28 @@ echo "603|RUNNING|big|n1|30:00|4:00:00|$T/w|None||mdwatch:rate=10" > "$FAKE_DIR/
 "$MDWATCH" watch >/dev/null 2>&1; rc=$?
 check "large LAMMPS log does not abort the pass" "rc=$rc $(events)" "rc=0 603_STARTED "
 
+# target: SHORT_OF_TARGET after two measurements project the run to stop before its target step
+tgtlog() {  # tgtlog FILE RUNLINE STEP
+    { echo "LAMMPS (22 Jul 2025 - Update 6)"; echo "New timer settings: style=normal  mode=nosync  timeout=01:00:00"
+      echo "$2"; echo "   Step          Temp          PotEng   "; echo "         0   300   -1.0"; echo "      $3   301   -1.1"; } > "$1"
+}
+setup
+mkdir -p "$T/s" "$T/m"
+tgtlog "$T/s/log.lammps" "run 100000 upto" 1000; tgtlog "$T/m/log.lammps" "run 2500" 1000
+printf '%s\n' "620|RUNNING|short|n1|30:00|4:00:00|$T/s|None||mdwatch:target" \
+    "621|RUNNING|makes|n2|30:00|4:00:00|$T/m|None||mdwatch:target" > "$FAKE_DIR/squeue.txt"
+watch
+for step in 2000 3000; do
+    backdate "$MDWATCH_STATE_DIR/jobs/620.rate"; backdate "$MDWATCH_STATE_DIR/jobs/621.rate"
+    tgtlog "$T/s/log.lammps" "run 100000 upto" $step; tgtlog "$T/m/log.lammps" "run 2500" $step
+    watch
+    [[ $step == 2000 ]] && first=$(events)
+done
+check "SHORT_OF_TARGET needs two short projections" "$first" "620_STARTED 621_STARTED "
+check "SHORT_OF_TARGET only for the run that falls short" "$(events)" "620_SHORT_OF_TARGET 620_STARTED 621_STARTED "
+f=$(ls "$MDWATCH_STATE_DIR"/events/*620_SHORT_OF_TARGET.json)
+check "SHORT_OF_TARGET carries the projection" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["target"], e["stop_after"], e["remaining_seconds"], int(e["projected_step"]) < 100000)' "$f")" "100000 3600 1800 True"
+
 # probe=NAME: a user probe drives rate= and adds its keys to SLOW and terminal events
 setup
 mkdir -p "$T/w" "$HOME/.config/mdwatch/probes.d"
