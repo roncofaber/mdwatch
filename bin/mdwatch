@@ -36,7 +36,7 @@
 
 set -euo pipefail
 
-VERSION="0.8.0"
+VERSION="0.8.1"
 
 MDWATCH_STATE_DIR="${MDWATCH_STATE_DIR:-$HOME/.local/state/mdwatch}"
 MDWATCH_CONFIG="${MDWATCH_CONFIG:-$HOME/.config/mdwatch/config.env}"
@@ -796,6 +796,9 @@ cmd_remove() {
     systemctl --user daemon-reload 2>/dev/null || true
     echo "schedulers removed (state and events kept)"
 }
+
+# "mdwatch events --help" and the like print the usage instead of running the command with --help as an argument
+for a in "${@:2}"; do [[ "$a" == -h || "$a" == --help ]] && { usage; exit 0; }; done
 
 case "${1:-}" in
     watch)   shift; cmd_watch "$@" ;;
