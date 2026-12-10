@@ -36,7 +36,7 @@
 
 set -euo pipefail
 
-VERSION="0.8.1"
+VERSION="0.9.0"
 
 MDWATCH_STATE_DIR="${MDWATCH_STATE_DIR:-$HOME/.local/state/mdwatch}"
 MDWATCH_CONFIG="${MDWATCH_CONFIG:-$HOME/.config/mdwatch/config.env}"
@@ -58,8 +58,10 @@ load_config() {
     MDWATCH_CLUSTERS="${MDWATCH_CLUSTERS:-}"
     MDWATCH_NTFY_TOPIC="${MDWATCH_NTFY_TOPIC:-}"
     MDWATCH_NTFY_URL="${MDWATCH_NTFY_URL:-https://ntfy.sh}"
-    MDWATCH_NTFY_STATES="${MDWATCH_NTFY_STATES:-STARTED REQUEUED PENDING_TOO_LONG DEPENDENCY_NEVER_SATISFIED NEAR_TIMEOUT STALLED SLOW SHORT_OF_TARGET $TERMINAL_EVENTS}"
+    MDWATCH_NTFY_STATES="${MDWATCH_NTFY_STATES:-STARTED REQUEUED PENDING_TOO_LONG DEPENDENCY_NEVER_SATISFIED NEAR_TIMEOUT STALLED SLOW SHORT_OF_TARGET HOST_DOWN HOST_BACK $TERMINAL_EVENTS}"
     MDWATCH_PEND_WARN="${MDWATCH_PEND_WARN:-}"
+    MDWATCH_HOST_STALE="${MDWATCH_HOST_STALE:-15}"
+    MDWATCH_HOSTNAME="${MDWATCH_HOSTNAME:-$(hostname -s)}"
     MDWATCH_PROBES_DIR="${MDWATCH_PROBES_DIR:-$HOME/.config/mdwatch/probes.d}"
     MDWATCH_PROBE_TIMEOUT="${MDWATCH_PROBE_TIMEOUT:-20}"
     MDWATCH_BUILTIN_PROBES="$(dirname "$(readlink -f "$0")")/../probes"
@@ -216,6 +218,40 @@ flush_notify() {
     curl -s -m 10 -H "Title: $title" -H "Priority: $prio" --data-binary "${body%$'\n'}" \
         "$MDWATCH_NTFY_URL/$MDWATCH_NTFY_TOPIC" >/dev/null || true
     NOTIFY=()
+}
+
+# watchers on several hosts share the state dir: each pass leaves a heartbeat, and a host whose heartbeat is
+# older than MDWATCH_HOST_STALE minutes (login node down, rebooted, or its timer lost) is reported once
+heartbeat() {
+    mkdir -p "$MDWATCH_STATE_DIR/hosts"
+    touch "$MDWATCH_STATE_DIR/hosts/$MDWATCH_HOSTNAME"
+}
+
+check_hosts() {
+    local f h age
+    [[ "$MDWATCH_HOST_STALE" =~ ^[0-9]+$ ]] && (( MDWATCH_HOST_STALE > 0 )) || return 0
+    for f in "$MDWATCH_STATE_DIR"/hosts/*; do
+        [[ -f "$f" && "$f" != *.alerted ]] || continue
+        h=${f##*/}
+        [[ "$h" == "$MDWATCH_HOSTNAME" ]] && continue
+        age=$(( NOW - $(stat -c %Y "$f") ))
+        if (( age > 7 * 86400 )); then
+            rm -f "$f" "$f.alerted"
+        elif (( age >= MDWATCH_HOST_STALE * 60 )); then
+            [[ -e "$f.alerted" ]] && continue
+            touch "$f.alerted"
+            warn_once "host $h: no watch pass for $(( age / 60 )) min (login node down or rebooted, or its timer stopped)"
+            queue_host_notify HOST_DOWN "mdwatch stopped on $h $(( age / 60 )) min ago: node down or rebooted, or its timer stopped. Jobs are still watched from $MDWATCH_HOSTNAME."
+        elif [[ -e "$f.alerted" ]]; then
+            rm -f "$f.alerted"
+            queue_host_notify HOST_BACK "mdwatch is running again on $h"
+        fi
+    done
+}
+
+queue_host_notify() {
+    [[ -n "$MDWATCH_NTFY_TOPIC" && " $MDWATCH_NTFY_STATES " == *" $1 "* ]] || return 0
+    NOTIFY+=("$([[ $1 == HOST_DOWN ]] && echo 4 || echo 3)|$1|$2")
 }
 
 fire() {
@@ -531,8 +567,10 @@ cmd_watch() {
     load_config
     mkdir -p "$MDWATCH_STATE_DIR/events"
     exec 9>"$MDWATCH_STATE_DIR/watch.lock"
+    heartbeat
     flock -n 9 || { echo "another watch is running"; exit 0; }
     NOW=$(date +%s)
+    check_hosts
     load_known
 
     local jobid state name node elapsed limit workdir reason submitted comment
@@ -689,6 +727,10 @@ cmd_status() {
     else
         echo "  scheduler:   $mech"
     fi
+    if [[ -d "$MDWATCH_STATE_DIR/hosts" ]]; then
+        local f now; now=$(date +%s)
+        echo "  hosts:       $(for f in "$MDWATCH_STATE_DIR"/hosts/*; do [[ -f $f && $f != *.alerted ]] && printf '%s (%s min ago) ' "${f##*/}" $(( (now - $(stat -c %Y "$f")) / 60 )); done)"
+    fi
     if [[ -s "$MDWATCH_STATE_DIR/warnings.log" ]]; then
         echo "  warnings (last 5 of $MDWATCH_STATE_DIR/warnings.log):"
         tail -n 5 "$MDWATCH_STATE_DIR/warnings.log" | sed 's/^/    /'
@@ -746,6 +788,7 @@ cmd_install() {
 # MDWATCH_NTFY_URL=https://ntfy.sh
 # MDWATCH_NTFY_STATES="STARTED REQUEUED PENDING_TOO_LONG DEPENDENCY_NEVER_SATISFIED NEAR_TIMEOUT STALLED SLOW SHORT_OF_TARGET FINISHED FAILED TIMEOUT CANCELLED OUT_OF_MEMORY NODE_FAIL PREEMPTED BOOT_FAIL DEADLINE"
 # MDWATCH_WALLTIME_WARN=90     # NEAR_TIMEOUT at this percent of the time limit (per job: walltime_warn=)
+# MDWATCH_HOST_STALE=15        # report a host sharing this state dir after this many minutes without a pass; 0 = off
 # MDWATCH_PEND_WARN=           # default pend_warn for every job, e.g. 25%:1h:12h; empty = only tagged jobs
 # MDWATCH_PROBES_DIR=~/.config/mdwatch/probes.d   # user progress probes, searched before the shipped ones
 # MDWATCH_RATE_DROP=25         # SLOW when a rate= job runs this percent below its expected steps/s

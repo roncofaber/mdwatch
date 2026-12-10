@@ -178,6 +178,14 @@ echo "961|FINISHED|w|00:00:01|n1|0:0|$T/w|||00:10:00|0:01|1|1G|" > "$FAKE_DIR/sa
 "$MDWATCH" wait 961 --timeout 5 >/dev/null
 check "show and wait pass -M to sacct" "$(grep -vc -- '-M lr' "$FAKE_DIR/sacct.log")" "0"
 
+# hosts sharing the state dir: a stale heartbeat is reported once, and again when it comes back
+setup
+mkdir -p "$MDWATCH_STATE_DIR/hosts"; touch -d '-20 min' "$MDWATCH_STATE_DIR/hosts/login2"
+MDWATCH_HOSTNAME=login1 watch; MDWATCH_HOSTNAME=login1 watch
+check "stale host reported once" "$(grep -c 'host login2: no watch pass' "$MDWATCH_STATE_DIR/warnings.log") $(ls "$MDWATCH_STATE_DIR/hosts" | tr '\n' ' ')" "1 login1 login2 login2.alerted "
+MDWATCH_HOSTNAME=login2 watch; MDWATCH_HOSTNAME=login1 watch
+check "host back clears the alert" "$(ls "$MDWATCH_STATE_DIR/hosts" | tr '\n' ' ')" "login1 login2 "
+
 # subcommand --help prints the usage instead of running the subcommand
 setup
 check "subcommand --help prints usage" "$("$MDWATCH" events --help 2>&1 | head -n 1) $("$MDWATCH" watch --help >/dev/null; ls "$MDWATCH_STATE_DIR" 2>/dev/null | wc -l)" "mdwatch - SLURM job event watcher with a local hook system. 0"
