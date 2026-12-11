@@ -67,8 +67,22 @@ def cmd_watch(cfg, args: argparse.Namespace) -> int:
     return run_pass(cfg)
 
 
+def cmd_wait(cfg, args: argparse.Namespace) -> int:
+    from mdwatch.waiting import cmd_wait as run
+
+    return run(cfg, args)
+
+
+def cmd_cancel(cfg, args: argparse.Namespace) -> int:
+    from mdwatch.commands import cmd_cancel as run
+
+    return run(cfg, args)
+
+
 COMMANDS = {
     "watch": cmd_watch,
+    "wait": cmd_wait,
+    "cancel": cmd_cancel,
     "version": cmd_version,
     "help": cmd_help,
 }

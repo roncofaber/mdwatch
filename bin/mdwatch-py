@@ -2,8 +2,9 @@
 # Runs the Python port of mdwatch from this checkout.
 set -euo pipefail
 
-export MDWATCH_SELF="${MDWATCH_SELF:-$(readlink -f "$0")}"
-root="$(dirname "$(dirname "$MDWATCH_SELF")")"
+here="$(readlink -f "$0")"
+export MDWATCH_SELF="${MDWATCH_SELF:-$here}"
+root="$(dirname "$(dirname "$here")")"
 
 py=""
 for cand in "${MDWATCH_PYTHON:-}" "$root/.venv/bin/python" python3.12 python3.13 python3; do
