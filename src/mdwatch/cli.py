@@ -2,6 +2,7 @@ import argparse
 import sys
 
 from mdwatch import __version__
+from mdwatch.config import ConfigError, load_config
 
 USAGE = """\
 mdwatch - SLURM job event watcher with a local hook system.
@@ -64,6 +65,7 @@ COMMANDS = {
     "version": cmd_version,
     "help": cmd_help,
 }
+NO_CONFIG = {"version", "help"}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -79,4 +81,11 @@ def main(argv: list[str] | None = None) -> int:
     if command is None:
         sys.stderr.write(f"unknown command: {name}\n{USAGE}")
         return 1
-    return command(None, argparse.Namespace(args=rest))
+    cfg = None
+    if name not in NO_CONFIG:
+        try:
+            cfg = load_config()
+        except ConfigError as e:
+            sys.stderr.write(f"mdwatch: {e}\n")
+            return 2
+    return command(cfg, argparse.Namespace(args=rest))
