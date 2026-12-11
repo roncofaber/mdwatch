@@ -165,6 +165,18 @@ out=$("$MDWATCH" wait 951 950 --fail-fast --timeout 30 2>&1); rc=$?
 check "wait --fail-fast returns on the first failure" "$out rc=$rc" "950 FAILED
 still waiting on: 951  rc=1"
 
+# wait --dir follows the jobs under a folder; --on returns 3 on a warning event raised after the wait started
+setup
+mkdir -p "$T/p/a" "$T/q" "$MDWATCH_STATE_DIR/events"
+printf '%s\n' "980|RUNNING|a|n1|1:00|1:00:00|$T/p/a|None||(null)" "981|RUNNING|b|n1|1:00|1:00:00|$T/q|None||(null)" > "$FAKE_DIR/squeue.txt"
+echo "980|COMPLETED|a|00:00:01|n1|0:0|$T/p/a|||00:10:00|0:01|1|1G|" > "$FAKE_DIR/sacct.txt"
+check "wait --dir picks the jobs under the folder" "$("$MDWATCH" wait --dir "$T/p" --timeout 5)" "980 FINISHED"
+echo '{}' > "$MDWATCH_STATE_DIR/events/2026-01-01T000000Z_981_SLOW.json"
+touch -d '-1 hour' "$MDWATCH_STATE_DIR/events/2026-01-01T000000Z_981_SLOW.json"
+( sleep 2; echo '{}' > "$MDWATCH_STATE_DIR/events/2026-01-01T000001Z_981_SLOW.json" ) &
+out=$("$MDWATCH" wait 981 --on SLOW,STALLED --timeout 30 2>/dev/null); rc=$?
+check "wait --on returns on a new warning event only" "$out rc=$rc" "981 SLOW rc=3"
+
 # wait survives a transient sacct failure instead of dying silently
 setup
 cat > "$T/bin/sacct" <<'SH'
@@ -202,7 +214,7 @@ check "host back clears the alert" "$(ls "$MDWATCH_STATE_DIR/hosts" | tr '\n' ' 
 setup
 check "subcommand --help prints usage" "$("$MDWATCH" events --help 2>&1 | head -n 1) $("$MDWATCH" watch --help >/dev/null; ls "$MDWATCH_STATE_DIR" 2>/dev/null | wc -l)" "mdwatch - SLURM job event watcher with a local hook system. 0"
 
-# rate=: SLOW once when the LAMMPS log advances too slowly after warm-up; a healthy rate stays quiet
+# rate=: SLOW, repeated every MDWATCH_SLOW_REPEAT hours, when the LAMMPS log advances too slowly after warm-up; a healthy rate stays quiet
 lmplog() {  # lmplog FILE STEP [multi]
     { echo "LAMMPS (22 Jul 2025 - Update 6)"
       if [[ ${3:-} == multi ]]; then echo "------------ Step $2 ----- CPU = 1.0 (sec) -------------"; echo "TotEng = -1.0 KinEng = 2.0"
@@ -211,6 +223,7 @@ lmplog() {  # lmplog FILE STEP [multi]
 }
 backdate() { awk -F'|' -v OFS='|' '{ $2 -= 1500; print }' "$1" > "$1.t" && mv "$1.t" "$1"; }
 setup
+echo 'MDWATCH_NTFY_TOPIC=t' > "$MDWATCH_CONFIG"
 mkdir -p "$T/w" "$T/v"
 lmplog "$T/w/log.lammps" 1000; lmplog "$T/v/log.lammps" 1000 multi
 printf '%s\n' "600|RUNNING|slow|n1,n2|30:00|4:00:00|$T/w|None||mdwatch:rate=10" \
@@ -224,10 +237,15 @@ lmplog "$T/w/log.lammps" 2000; lmplog "$T/v/log.lammps" 16000 multi
 watch
 check "SLOW when the rate drops, not for a healthy job" "$(events)" "600_SLOW 600_STARTED 601_STARTED 602_STARTED "
 f=$(ls "$MDWATCH_STATE_DIR"/events/*600_SLOW.json)
-check "SLOW carries nodes and rates" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["node"], e["expected_rate"], float(e["rate"]) < 1)' "$f")" "n1,n2 10 True"
+check "SLOW carries nodes and rates" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["node"], e["expected_rate"], float(e["rate"]) < 1, e["severe"])' "$f")" "n1,n2 10 True 1"
+check "a severe SLOW pushes at urgent priority" "$(grep -c 'Priority: 5' "$FAKE_DIR/curl.log")" "1"
 backdate "$MDWATCH_STATE_DIR/jobs/600.rate"; lmplog "$T/w/log.lammps" 2100
 watch
-check "SLOW fires once" "$(events)" "600_SLOW 600_STARTED 601_STARTED 602_STARTED "
+check "SLOW does not repeat within MDWATCH_SLOW_REPEAT" "$(events)" "600_SLOW 600_STARTED 601_STARTED 602_STARTED "
+echo $(( $(date +%s) - 4 * 3600 )) > "$MDWATCH_STATE_DIR/jobs/600.slow"
+backdate "$MDWATCH_STATE_DIR/jobs/600.rate"; lmplog "$T/w/log.lammps" 2200
+watch
+check "SLOW repeats while the job stays slow" "$(cat "$MDWATCH_STATE_DIR"/events/*600_SLOW.json | grep -c '"repeat": *"1"')" "1"
 
 # a log larger than a pipe buffer must not abort the pass with SIGPIPE
 setup

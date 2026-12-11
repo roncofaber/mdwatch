@@ -11,7 +11,11 @@
 #   mdwatch show JOBID [LINES]          event JSON, workdir and tails of the job's stdout/stderr
 #   mdwatch wait JOBID... [--timeout S] block until the jobs end; exit 0 if all FINISHED,
 #                                       1 if any ended otherwise, 124 on timeout; --any returns when the
-#                                       first job ends, --fail-fast when one ends other than FINISHED
+#                                       first job ends, --fail-fast when one ends other than FINISHED;
+#                                       --dir DIR (repeatable) adds your queued jobs whose workdir is DIR
+#                                       or below it, including jobs submitted while waiting;
+#                                       --on EVENT,... returns 3 when a job raises one of these events
+#                                       (e.g. SLOW,STALLED,PENDING_TOO_LONG) after the wait started
 #   mdwatch status                      show watcher configuration
 #   mdwatch install                     create dirs, config, hooks, cron or systemd timer
 #   mdwatch daemon                      foreground poll loop (last-resort scheduler)
@@ -29,7 +33,8 @@
 #   walltime_warn=PCT|off  NEAR_TIMEOUT threshold for this job
 #   pend_warn=DUR|PCT%[:MIN[:MAX]]|off  PENDING_TOO_LONG after DUR (N hours, Nh or Nm) or PCT % of the
 #                          time limit pending, not counting Dependency/BeginTime waits
-#   rate=STEPS_PER_S       SLOW when the job's probe reports progress more than MDWATCH_RATE_DROP % slower
+#   rate=STEPS_PER_S       SLOW (repeated every MDWATCH_SLOW_REPEAT hours while it lasts) when the job's
+#                          probe reports progress more than MDWATCH_RATE_DROP % slower
 #   target[=STEP]          SHORT_OF_TARGET when the run is projected to stop before its target step
 #   probe=NAME             progress probe for rate= and the terminal event (default lammps); see probes/
 #   lammps                 same as probe=lammps: LAMMPS load-imbalance figures in the terminal event
@@ -37,7 +42,7 @@
 
 set -euo pipefail
 
-VERSION="0.11.0"
+VERSION="0.12.0"
 
 MDWATCH_STATE_DIR="${MDWATCH_STATE_DIR:-$HOME/.local/state/mdwatch}"
 MDWATCH_CONFIG="${MDWATCH_CONFIG:-$HOME/.config/mdwatch/config.env}"
@@ -70,6 +75,8 @@ load_config() {
     MDWATCH_STALL_MINUTES="${MDWATCH_STALL_MINUTES:-0}"
     MDWATCH_STALL_DEPTH="${MDWATCH_STALL_DEPTH:-4}"
     MDWATCH_RATE_DROP="${MDWATCH_RATE_DROP:-25}"
+    MDWATCH_RATE_SEVERE="${MDWATCH_RATE_SEVERE:-30}"
+    MDWATCH_SLOW_REPEAT="${MDWATCH_SLOW_REPEAT:-3}"
     MDWATCH_RATE_WARMUP="${MDWATCH_RATE_WARMUP:-10}"
     MDWATCH_RATE_WINDOW="${MDWATCH_RATE_WINDOW:-20}"
     MDWATCH_KEEP_HOURS="${MDWATCH_KEEP_HOURS:-48}"
@@ -192,13 +199,14 @@ queue_notify() {
     local policy
     policy=$(tag_value "$tags" notify)
     [[ "$policy" == off ]] && return 0
-    [[ " $MDWATCH_NTFY_STATES " == *" $state "* || "$policy" == high ]] || return 0
+    [[ " $MDWATCH_NTFY_STATES " == *" $state "* || "$policy" == high || "$policy" == urgent ]] || return 0
     local prio=3
     case "$state" in
         FAILED|TIMEOUT|OUT_OF_MEMORY|NODE_FAIL|BOOT_FAIL|STALLED|PENDING_TOO_LONG|DEPENDENCY_NEVER_SATISFIED|SLOW|SHORT_OF_TARGET) prio=4 ;;
         STARTED|SUBMITTED) prio=2 ;;
     esac
     [[ "$policy" == high && $prio -lt 4 ]] && prio=4
+    [[ "$policy" == urgent ]] && prio=5
     NOTIFY+=("$prio|$state|job $jobid ($name): $state${detail:+ $detail}")
 }
 
@@ -311,7 +319,7 @@ load_known() {
 save_known() {
     local f="$MDWATCH_STATE_DIR/known_jobs" j keep=$(( MDWATCH_KEEP_HOURS * 3600 ))
     for j in "${!K_STATE[@]}"; do
-        (( NOW - ${K_TIME[$j]:-0} > keep )) && { unset "K_STATE[$j]"; rm -f "$MDWATCH_STATE_DIR/jobs/$j" "$MDWATCH_STATE_DIR/jobs/$j.rate"; continue; }
+        (( NOW - ${K_TIME[$j]:-0} > keep )) && { unset "K_STATE[$j]"; rm -f "$MDWATCH_STATE_DIR/jobs/$j" "$MDWATCH_STATE_DIR/jobs/$j.rate" "$MDWATCH_STATE_DIR/jobs/$j.slow"; continue; }
         printf '%s|%s|%s|%s|%s|%s\n' "$j" "${K_STATE[$j]}" "${K_FLAGS[$j]:-}" "${K_TIME[$j]:-}" "${K_TAGS[$j]:-}" "${K_PEND[$j]:-}"
     done > "$f.tmp"
     mv "$f.tmp" "$f"
@@ -387,7 +395,11 @@ check_rate() {
     local expected target_tag="" want_slow=0 want_target=0 flags="${K_FLAGS[$jobid]:-}"
     local log="" step="" target="" stop_after="" file blog="" bt="" bs="" rate kv extra=()
     expected=$(tag_value "$tags" rate)
-    [[ "$expected" =~ ^[0-9]+([.][0-9]+)?$ ]] && ! has_flag "$flags" slow && want_slow=1
+    local slowf="$MDWATCH_STATE_DIR/jobs/$jobid.slow" last_slow=""
+    [[ -s "$slowf" ]] && last_slow=$(<"$slowf")
+    if [[ -z "$last_slow" ]] && has_flag "$flags" slow; then last_slow=$NOW; mkdir -p "${slowf%/*}"; echo "$NOW" > "$slowf"; fi
+    [[ "$expected" =~ ^[0-9]+([.][0-9]+)?$ ]] && { [[ -z "$last_slow" ]] || \
+        { (( MDWATCH_SLOW_REPEAT > 0 )) && (( NOW - last_slow >= MDWATCH_SLOW_REPEAT * 3600 )); }; } && want_slow=1
     target_tag=$(tag_value "$tags" target)
     { tag_set "$tags" target || [[ -n "$target_tag" ]]; } && ! has_flag "$flags" short && want_target=1
     (( want_slow || want_target )) || return 0
@@ -413,10 +425,14 @@ check_rate() {
     rate=$(awk -v d=$(( step - bs )) -v t=$(( NOW - bt )) 'BEGIN { printf "%.2f", d / t }')
 
     if (( want_slow )) && awk -v r="$rate" -v x="$expected" -v p="$MDWATCH_RATE_DROP" 'BEGIN { exit !(r < x * (100 - p) / 100) }'; then
+        local severe=0 repeat=0 ntags="$tags"
+        awk -v r="$rate" -v x="$expected" -v p="$MDWATCH_RATE_SEVERE" 'BEGIN { exit !(r < x * p / 100) }' && severe=1
+        [[ -n "$last_slow" ]] && repeat=1
+        (( severe )) && ntags="${tags:+$tags }notify=urgent"
         fire "$(emit_event "$jobid" "$name" SLOW node "$node" elapsed "$elapsed" rate "$rate" expected_rate "$expected" \
-            log "$log" ${extra[@]+"${extra[@]}"} workdir "$workdir" tags "$tags")" SLOW
-        queue_notify "$jobid" "$name" SLOW "on $node: $rate steps/s, expected $expected" "$tags"
-        flags=$(add_flag "$flags" slow)
+            severe "$severe" repeat "$repeat" log "$log" ${extra[@]+"${extra[@]}"} workdir "$workdir" tags "$tags")" SLOW
+        queue_notify "$jobid" "$name" SLOW "on $node: $rate steps/s, expected $expected$( ((repeat)) && echo ', still')" "$ntags"
+        echo "$NOW" > "$slowf"
     fi
 
     [[ "$target_tag" =~ ^[0-9]+$ ]] && target=$target_tag
@@ -608,7 +624,7 @@ cmd_watch() {
                 elif [[ "$prev" == RUNNING ]]; then
                     fire "$(emit_event "$jobid" "$name" REQUEUED workdir "$workdir" tags "$tags")" REQUEUED
                     queue_notify "$jobid" "$name" REQUEUED "" "$tags"
-                    K_FLAGS[$jobid]=""; K_PEND[$jobid]=""; rm -f "$MDWATCH_STATE_DIR/jobs/$jobid.rate"
+                    K_FLAGS[$jobid]=""; K_PEND[$jobid]=""; rm -f "$MDWATCH_STATE_DIR/jobs/$jobid.rate" "$MDWATCH_STATE_DIR/jobs/$jobid.slow"
                 fi
                 check_pending "$jobid" "$name" "$reason" "$submitted" "$limit" "$workdir" "$prev"
                 state=PENDING
@@ -704,23 +720,46 @@ terminal_state() {
     return 0
 }
 
+# your queued job ids whose workdir is one of the given directories or below it
+jobs_under() {
+    local args=()
+    [[ -n "${MDWATCH_CLUSTERS:-}" ]] && args=(-M "$MDWATCH_CLUSTERS")
+    squeue ${args[@]+"${args[@]}"} -u "$MDWATCH_USER" -h -o '%i|%Z' 2>/dev/null | awk -F'|' -v dirs="$*" '
+        BEGIN { n = split(dirs, d, " ") }
+        { for (i = 1; i <= n; i++) if ($2 == d[i] || index($2, d[i] "/") == 1) { print $1; next } }'
+}
+
 cmd_wait() {
-    local ids=() timeout=0 stop_on=""
+    local ids=() dirs=() timeout=0 stop_on="" on="" t0 st f
     while (( $# )); do
         case "$1" in
             --timeout) timeout="$2"; shift 2 ;;
             --any) stop_on=any; shift ;;
             --fail-fast) stop_on=fail; shift ;;
+            --on) on="${2//,/ }"; shift 2 ;;
+            --dir) [[ -d ${2:-} ]] || { echo "mdwatch wait: not a directory: ${2:-}" >&2; return 2; }
+                   dirs+=("$(readlink -f "$2")"); shift 2 ;;
             *) ids+=("${1%%.*}"); shift ;;
         esac
     done
-    (( ${#ids[@]} )) || { echo "usage: mdwatch wait JOBID... [--timeout SECONDS] [--any|--fail-fast]" >&2; return 2; }
+    (( ${#ids[@]} + ${#dirs[@]} )) || { echo "usage: mdwatch wait JOBID... [--dir DIR]... [--timeout SECONDS] [--any|--fail-fast] [--on EVENT,...]" >&2; return 2; }
     load_config
     local start=$SECONDS id s rc=0
+    t0=$(date +%s)
     declare -A done_state=()
     while :; do
+        if (( ${#dirs[@]} )); then
+            for id in $(jobs_under "${dirs[@]}"); do
+                [[ " ${ids[*]} " == *" $id "* ]] || ids+=("$id")
+            done
+            (( ${#ids[@]} )) || { echo "mdwatch wait: no queued jobs under ${dirs[*]}" >&2; return 2; }
+        fi
         for id in "${ids[@]}"; do
             [[ -n "${done_state[$id]:-}" ]] && continue
+            for st in $on; do
+                f=$(find "$MDWATCH_STATE_DIR/events" -maxdepth 1 -name "*_${id}_${st}.json" -newermt "@$t0" 2>/dev/null | head -n 1)
+                [[ -n "$f" ]] && { echo "$id $st"; echo "event: $f" >&2; return 3; }
+            done
             s=$(terminal_state "$id")
             [[ -n "$s" ]] || continue
             done_state[$id]=$s
@@ -816,6 +855,8 @@ cmd_install() {
 # MDWATCH_PEND_WARN=           # default pend_warn for every job, e.g. 25%:1h:12h; empty = only tagged jobs
 # MDWATCH_PROBES_DIR=~/.config/mdwatch/probes.d   # user progress probes, searched before the shipped ones
 # MDWATCH_RATE_DROP=25         # SLOW when a rate= job runs this percent below its expected steps/s
+# MDWATCH_RATE_SEVERE=30       # below this percent of the expected rate, SLOW pushes at urgent priority
+# MDWATCH_SLOW_REPEAT=3        # hours between repeated SLOW events while a job stays slow; 0 = once
 # MDWATCH_RATE_WARMUP=10       # minutes of a job's run before its rate is measured
 # MDWATCH_RATE_WINDOW=20       # minutes per rate measurement
 # MDWATCH_STALL_MINUTES=0      # STALLED after this many minutes without output; 0 = only jobs tagged stall=N
