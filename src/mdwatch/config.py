@@ -1,4 +1,5 @@
 import getpass
+import hashlib
 import os
 import socket
 import tomllib
@@ -165,5 +166,6 @@ def load_config(environ: Mapping[str, str] = os.environ) -> Config:
         user_home / ".config/mdwatch/probes.d",
         Path(__file__).resolve().parents[2] / "probes",
     ]
-    index = values["index"] or f"/tmp/mdwatch-{os.getuid()}/index.sqlite"
+    digest = hashlib.sha1(str(home.resolve()).encode()).hexdigest()[:12]
+    index = values["index"] or f"/tmp/mdwatch-{os.getuid()}/index-{digest}.sqlite"
     return Config(home, hooks_dir, probe_dirs, Path(str(index)), values, sources)

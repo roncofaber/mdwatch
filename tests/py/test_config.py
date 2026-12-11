@@ -20,8 +20,16 @@ def test_defaults(home, tmp_path):
     assert cfg.get("slow_repeat") == 3.0
     assert cfg.sources["rate_drop"] == "default"
     assert cfg.hooks_dir == home / "hooks.d"
-    assert cfg.index_path.name == "index.sqlite"
+    assert cfg.index_path.name.startswith("index-")
     assert cfg.probe_dirs[-1].name == "probes"
+
+
+def test_default_index_is_per_home(home, tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    a = load_config(env(home, tmp_path)).index_path
+    assert a == load_config(env(home, tmp_path)).index_path
+    assert a != load_config(env(other, tmp_path)).index_path
 
 
 def test_precedence(home, tmp_path):
