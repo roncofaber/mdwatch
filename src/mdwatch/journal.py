@@ -45,7 +45,9 @@ class Journal:
         line = (json.dumps(record, separators=(",", ":")) + "\n").encode()
         fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
         try:
-            os.write(fd, line)
+            view = memoryview(line)
+            while view:
+                view = view[os.write(fd, view):]
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -63,14 +65,17 @@ def read_from(path: Path, offset: int) -> tuple[list[dict], int]:
     end = data.rfind(b"\n") + 1
     records = []
     pos = offset
-    for raw in data[:end].splitlines(keepends=True):
+    for raw in data[:end].split(b"\n")[:-1]:
         try:
-            records.append(json.loads(raw))
+            rec = json.loads(raw)
+            if not isinstance(rec, dict):
+                raise ValueError("not an object")
+            records.append(rec)
         except ValueError:
             key = (str(path), pos)
             if key not in _reported:
                 _reported.add(key)
                 print(f"mdwatch: skipping bad journal line at {path}:{pos}",
                       file=sys.stderr)
-        pos += len(raw)
+        pos += len(raw) + 1
     return records, offset + end

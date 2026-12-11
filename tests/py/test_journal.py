@@ -61,6 +61,13 @@ def test_bad_line_skipped_and_logged_once(home, capsys):
     assert capsys.readouterr().err.count("skipping bad journal line") == 1
 
 
+def test_non_object_lines_skipped(home):
+    p = write(home, '5\n[]\n"x"\n{"id": "1"}\n')
+    recs, off = read_from(p, 0)
+    assert [r["id"] for r in recs] == ["1"]
+    assert off == p.stat().st_size
+
+
 def test_atomic_write(home):
     p = home / "sub" / "f"
     atomic_write(p, "hi", 0o600)
