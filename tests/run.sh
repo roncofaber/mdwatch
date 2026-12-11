@@ -416,5 +416,30 @@ for _ in $(seq 20); do [[ $(grep -l DIAGNOSIS "$MDWATCH_STATE_DIR"/agent_logs/*.
 check "agent runs never overlap" "$(cat "$FAKE_DIR/agent.overlap" 2>/dev/null)" ""
 check "one real agent run, two covered" "$(cat "$MDWATCH_STATE_DIR"/agent_logs/*.log | grep -c "covered by")" "2"
 
+# 0.x forwards a migrated user to the 1.0 install
+if "$MDWATCH" version | grep -q '^mdwatch 0\.'; then
+    setup
+    mkdir -p "$MDWATCH_STATE_DIR"
+    printf '#!/usr/bin/env bash\necho "new $*"\n' > "$T/new"; chmod +x "$T/new"
+    echo "$T/new" > "$MDWATCH_STATE_DIR/migrated"
+    check "a migrated user is forwarded to the new install" \
+        "$("$MDWATCH" wait 5 --since 1) | $("$MDWATCH" watch) | $("$MDWATCH" version)" "new wait 5 --since 1 | new watch | mdwatch 0.15.0"
+    rm "$T/new"
+    check "a missing new install falls back to 0.x" "$("$MDWATCH" watch 2>&1 | grep -c 'migrated install not found')" "1"
+    setup
+    mkdir -p "$MDWATCH_STATE_DIR"
+    echo "$MDWATCH" > "$MDWATCH_STATE_DIR/migrated"
+    check "a marker pointing back at 0.x is refused" "$("$MDWATCH" version 2>&1) $("$MDWATCH" status 2>&1 | grep -c 'points at this 0.x script')" "mdwatch 0.15.0 1"
+
+    setup
+    mkdir -p "$MDWATCH_STATE_DIR"
+    printf '#!/usr/bin/env bash\necho "$*" > "%s/new.args"\n' "$T" > "$T/new"; chmod +x "$T/new"
+    MDWATCH_WAIT_INTERVAL=1 "$MDWATCH" wait 997 --timeout 60 > "$T/wait.out" 2>&1 &
+    sleep 1
+    echo "$T/new" > "$MDWATCH_STATE_DIR/migrated"
+    wait $!
+    check "a running wait hands over to the new install" "$(grep -cE '^wait 997 .*--since [0-9]+' "$T/new.args" 2>/dev/null)" "1"
+fi
+
 echo "$pass passed, $fail failed"
 (( fail == 0 ))

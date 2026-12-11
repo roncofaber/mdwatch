@@ -17,4 +17,4 @@ Both must pass (CI runs the same). A new event, option or setting gets a scenari
 - `known_jobs` is read by older versions after a downgrade and by newer ones after an upgrade: only append fields, never reorder them.
 - Hooks run detached with a timeout; nothing in a poll may block on a hook, the network or a slow filesystem.
 - Site notes (Lawrencium) stay in the README's site section; the tool itself is site-independent.
-- Deployments (e.g. `/global/home/groups/nano/share/mdwatch`) follow `main` by fast-forward: never edit them in place.
+- Deployments (e.g. `/global/home/groups/nano/share/mdwatch`) are never edited in place; the 0.x deployment follows branch `v0` by fast-forward, and `main` becomes the Python 1.0 line.

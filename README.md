@@ -14,6 +14,8 @@ mdwatch status
 
 `install` creates the config and state directories, links `~/.local/bin/mdwatch`, and schedules `mdwatch watch` every minute: a cron entry, or a systemd user timer where crontab is not allowed. For the timer to keep running after you log out, the cluster must allow `loginctl enable-linger $USER`. `mdwatch remove` unschedules it and keeps your events.
 
+Version 0.15.0 is the last bash release (branch `v0`). Once you run `mdwatch migrate` from the Python 1.0, every bash command, including old timers and running waits on other login nodes, forwards to the 1.0 install named in `$MDWATCH_STATE_DIR/migrated`.
+
 ## Commands
 
 | Command | Purpose |
