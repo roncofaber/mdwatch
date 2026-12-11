@@ -32,7 +32,7 @@ mdwatch status
 | `SUBMITTED` | job first seen pending |
 | `STARTED` | job begins running |
 | `REQUEUED` | running job went back to pending |
-| `PENDING_TOO_LONG` | job eligible to start has pended for its `pend_warn` time (opt-in, see below); carries the pending `reason`, `pending_hours` and `pending_minutes` |
+| `PENDING_TOO_LONG` | job eligible to start has pended for its `pend_warn` time (opt-in, see below); carries the pending `reason`, `pending_hours`, `pending_minutes` and, when it waits on `Priority`, `ahead_own`: your eligible jobs in the same partition that SLURM ranks above it (lower them with `scontrol update JobId=J Nice=100`) |
 | `DEPENDENCY_NEVER_SATISFIED` | pending job's reason became `DependencyNeverSatisfied`: a job it depends on ended in a state the dependency rules out (e.g. `afterok` on a failed job), so it will never start unless the dependency is changed |
 | `NEAR_TIMEOUT` | elapsed time passed `MDWATCH_WALLTIME_WARN` percent of the limit (default 90, per job `walltime_warn`) |
 | `STALLED` | running job produced no output for the stall window (opt-in, see below) |

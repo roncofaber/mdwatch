@@ -37,7 +37,7 @@
 
 set -euo pipefail
 
-VERSION="0.10.1"
+VERSION="0.11.0"
 
 MDWATCH_STATE_DIR="${MDWATCH_STATE_DIR:-$HOME/.local/state/mdwatch}"
 MDWATCH_CONFIG="${MDWATCH_CONFIG:-$HOME/.config/mdwatch/config.env}"
@@ -477,6 +477,19 @@ pend_warn_seconds() {
     fi
 }
 
+# your eligible pending jobs in JOBID's partition that SLURM ranks above it (at most 5, comma-separated)
+own_jobs_ahead() {
+    squeue -u "$MDWATCH_USER" -h -t PD -o '%i|%P|%Q|%r' 2>/dev/null | awk -F'|' -v j="$1" '
+        { id[NR] = $1; part[NR] = $2; prio[NR] = $3; why[NR] = $4; if ($1 == j) me = NR }
+        END {
+            if (!me) exit
+            for (i = 1; i <= NR; i++)
+                if (i != me && part[i] == part[me] && prio[i] + 0 > prio[me] + 0 && why[i] !~ /^(Dependency|BeginTime|JobHeld)/ && n++ < 5)
+                    out = out (out == "" ? "" : ",") id[i]
+            print out
+        }'
+}
+
 # DEPENDENCY_NEVER_SATISFIED once per pending spell for every job; PENDING_TOO_LONG once per pending
 # spell after pend_warn (or MDWATCH_PEND_WARN); waits on a dependency or --begin do not count, so a
 # chained segment's clock starts when it becomes eligible
@@ -509,9 +522,12 @@ check_pending() {
     fi
     (( NOW - since >= secs )) && ! has_flag "$flags" pend || return 0
     waited=$(( (NOW - since) / 60 ))
+    local ahead="" note=""
+    [[ "$reason" == Priority ]] && ahead=$(own_jobs_ahead "$jobid")
+    [[ -n "$ahead" ]] && note="; behind your own $ahead (lower them: scontrol update JobId=${ahead%%,*} Nice=100)"
     fire "$(emit_event "$jobid" "$name" PENDING_TOO_LONG reason "$reason" pending_hours "$(( waited / 60 ))" \
-        pending_minutes "$waited" submitted "$submitted" timelimit "$limit" workdir "$workdir" tags "$tags")" PENDING_TOO_LONG
-    queue_notify "$jobid" "$name" PENDING_TOO_LONG "pending $(( waited / 60 ))h$(( waited % 60 ))m: ${reason%%,*}" "$tags"
+        pending_minutes "$waited" submitted "$submitted" timelimit "$limit" workdir "$workdir" ahead_own "$ahead" tags "$tags")" PENDING_TOO_LONG
+    queue_notify "$jobid" "$name" PENDING_TOO_LONG "pending $(( waited / 60 ))h$(( waited % 60 ))m: ${reason%%,*}$note" "$tags"
     K_FLAGS[$jobid]=$(add_flag "$flags" pend)
 }
 
