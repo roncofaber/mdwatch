@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 from . import fsutil
@@ -38,7 +39,10 @@ class Emitter:
         text = "{\n" + ",\n".join(f"  {json.dumps(k)}: {json.dumps(v)}" for k, v in body.items()) + "\n}\n"
         path = cfg.home / "events" / f"{ts.replace(':', '')}_{jobid}_{state}.json"
         fsutil.atomic_write(path, text)
-        self.journal.append("job_event", body, id=job_event_id(cluster, jobid, state, n), epoch=self.epoch)
+        try:
+            self.journal.append("job_event", body, id=job_event_id(cluster, jobid, state, n), epoch=self.epoch)
+        except OSError as e:
+            print(f"mdwatch: journal write failed for {jobid} {state}: {e}", file=sys.stderr)
         print(f"event: {path}", flush=True)
         self._run_hooks(path, state)
         return path
@@ -59,12 +63,15 @@ class Emitter:
             wanted = _wanted_states(hook)
             if wanted and state not in wanted:
                 continue
-            with event_file.open("rb") as stdin:
-                subprocess.Popen(
-                    ["timeout", str(self.cfg.get("hook_timeout")), str(hook)],
-                    stdin=stdin, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    env=env, start_new_session=True,
-                )
+            try:
+                with event_file.open("rb") as stdin:
+                    subprocess.Popen(
+                        ["timeout", str(self.cfg.get("hook_timeout")), str(hook)],
+                        stdin=stdin, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        env=env, start_new_session=True,
+                    )
+            except OSError as e:
+                print(f"mdwatch: hook {hook} failed to start: {e}", file=sys.stderr)
 
     def notify(self, jobid: str, name: str, state: str, detail: str, tags: list[str]) -> None:
         if not self.cfg.get("ntfy_topic"):

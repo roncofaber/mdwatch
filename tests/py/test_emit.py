@@ -39,3 +39,48 @@ def test_hook_state_filter_and_env(cfg, journal, tmp_path):
     assert lines[0] == str(p)
     assert json.loads("\n".join(lines[1:]))["state"] == "STARTED"
     assert not (tmp_path / "out.a").exists()
+
+
+def _hook(cfg, name, out):
+    cfg.hooks_dir.mkdir(parents=True, exist_ok=True)
+    hook = cfg.hooks_dir / name
+    hook.write_text(f"#!/bin/sh\ntouch {out}\n")
+    hook.chmod(0o755)
+
+
+def _wait(path):
+    for _ in range(100):
+        if path.exists():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_journal_failure_does_not_stop_hooks(cfg, journal, tmp_path, monkeypatch, capsys):
+    def boom(*a, **k):
+        raise OSError("nfs")
+
+    monkeypatch.setattr(type(journal), "append", boom)
+    _hook(cfg, "a", tmp_path / "ran")
+    p = Emitter(cfg, journal, 1).emit("7", "j", "STARTED", 1, {})
+    assert p.exists() and _wait(tmp_path / "ran")
+    cap = capsys.readouterr()
+    assert "journal write failed for 7 STARTED" in cap.err and f"event: {p}" in cap.out
+
+
+def test_hook_launch_failure_continues(cfg, journal, tmp_path, monkeypatch, capsys):
+    import subprocess
+
+    _hook(cfg, "a", tmp_path / "ra")
+    _hook(cfg, "b", tmp_path / "rb")
+    real = subprocess.Popen
+
+    def popen(cmd, *a, **k):
+        if cmd[-1].endswith("/a"):
+            raise FileNotFoundError("timeout")
+        return real(cmd, *a, **k)
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    Emitter(cfg, journal, 1).emit("7", "j", "STARTED", 1, {})
+    assert _wait(tmp_path / "rb") and not (tmp_path / "ra").exists()
+    assert "failed to start" in capsys.readouterr().err
