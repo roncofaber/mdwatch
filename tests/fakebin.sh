@@ -34,7 +34,12 @@ awk -F'|' -v ids=",$ids," 'index(ids, "," $1 ",")' "$FAKE_DIR/sacct.txt" 2>/dev/
 SH
     cat > "$bin/scontrol" <<'SH'
 #!/usr/bin/env bash
+[[ "$1 $2" == "show hostnames" ]] && { tr ',' '\n' <<< "$3"; exit 0; }
 echo "JobId=${@: -1} StdOut=$FAKE_DIR/out/${@: -1}.out StdErr=$FAKE_DIR/out/${@: -1}.out"
+SH
+    cat > "$bin/scancel" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_DIR/scancel.log"
 SH
     cat > "$bin/curl" <<'SH'
 #!/usr/bin/env bash
