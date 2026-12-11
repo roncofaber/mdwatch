@@ -42,7 +42,7 @@
 
 set -euo pipefail
 
-VERSION="0.12.0"
+VERSION="0.13.0"
 
 MDWATCH_STATE_DIR="${MDWATCH_STATE_DIR:-$HOME/.local/state/mdwatch}"
 MDWATCH_CONFIG="${MDWATCH_CONFIG:-$HOME/.config/mdwatch/config.env}"
@@ -429,9 +429,15 @@ check_rate() {
         awk -v r="$rate" -v x="$expected" -v p="$MDWATCH_RATE_SEVERE" 'BEGIN { exit !(r < x * p / 100) }' && severe=1
         [[ -n "$last_slow" ]] && repeat=1
         (( severe )) && ntags="${tags:+$tags }notify=urgent"
+        local suspects="" cmd=()
+        if [[ -n "${MDWATCH_SLOW_CHECK:-}" ]]; then
+            read -r -a cmd <<< "$MDWATCH_SLOW_CHECK"
+            suspects=$(timeout 120 "${cmd[@]}" "$jobid" 2>/dev/null | head -n 20 | paste -sd ';' | sed 's/;/; /g' || true)
+        fi
         fire "$(emit_event "$jobid" "$name" SLOW node "$node" elapsed "$elapsed" rate "$rate" expected_rate "$expected" \
-            severe "$severe" repeat "$repeat" log "$log" ${extra[@]+"${extra[@]}"} workdir "$workdir" tags "$tags")" SLOW
-        queue_notify "$jobid" "$name" SLOW "on $node: $rate steps/s, expected $expected$( ((repeat)) && echo ', still')" "$ntags"
+            severe "$severe" repeat "$repeat" suspect_nodes "$suspects" log "$log" ${extra[@]+"${extra[@]}"} \
+            workdir "$workdir" tags "$tags")" SLOW
+        queue_notify "$jobid" "$name" SLOW "on $node: $rate steps/s, expected $expected$( ((repeat)) && echo ', still')${suspects:+; suspects: $suspects}" "$ntags"
         echo "$NOW" > "$slowf"
     fi
 
@@ -857,6 +863,8 @@ cmd_install() {
 # MDWATCH_RATE_DROP=25         # SLOW when a rate= job runs this percent below its expected steps/s
 # MDWATCH_RATE_SEVERE=30       # below this percent of the expected rate, SLOW pushes at urgent priority
 # MDWATCH_SLOW_REPEAT=3        # hours between repeated SLOW events while a job stays slow; 0 = once
+# MDWATCH_SLOW_CHECK=          # command run with the job id on SLOW; its output lines ("NODE WHY") go in
+#                              # the event as suspect_nodes and in the push
 # MDWATCH_RATE_WARMUP=10       # minutes of a job's run before its rate is measured
 # MDWATCH_RATE_WINDOW=20       # minutes per rate measurement
 # MDWATCH_STALL_MINUTES=0      # STALLED after this many minutes without output; 0 = only jobs tagged stall=N
