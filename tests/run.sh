@@ -177,6 +177,18 @@ touch -d '-1 hour' "$MDWATCH_STATE_DIR/events/2026-01-01T000000Z_981_SLOW.json"
 out=$("$MDWATCH" wait 981 --on SLOW,STALLED --timeout 30 2>/dev/null); rc=$?
 check "wait --on returns on a new warning event only" "$out rc=$rc" "981 SLOW rc=3"
 
+# cancel records why: the CANCELLED event carries it and --fail-fast keeps waiting
+setup
+"$MDWATCH" cancel 990 -m "bad nodes" >/dev/null
+check "cancel calls scancel" "$(cat "$FAKE_DIR/scancel.log")" "990"
+printf '%s\n' "990|CANCELLED by 1|c|00:01:00|n1|0:0|$T/w|||00:10:00|0:01|1|1G|" "991|COMPLETED|d|00:01:00|n1|0:0|$T/w|||00:10:00|0:01|1|1G|" > "$FAKE_DIR/sacct.txt"
+out=$("$MDWATCH" wait 990 991 --fail-fast --timeout 30 2>&1); rc=$?
+check "an expected cancel is not a failure" "$out rc=$rc" "990 CANCELLED_EXPECTED
+991 FINISHED rc=0"
+echo "990|RUNNING|c|n1|1:00|1:00:00|$T/w|None||(null)" > "$FAKE_DIR/squeue.txt"; watch
+: > "$FAKE_DIR/squeue.txt"; watch
+check "CANCELLED event carries the reason" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["cancel_reason"])' "$(ls "$MDWATCH_STATE_DIR"/events/*990_CANCELLED.json)")" "bad nodes"
+
 # wait survives a transient sacct failure instead of dying silently
 setup
 cat > "$T/bin/sacct" <<'SH'
@@ -248,6 +260,9 @@ echo $(( $(date +%s) - 4 * 3600 )) > "$MDWATCH_STATE_DIR/jobs/600.slow"
 backdate "$MDWATCH_STATE_DIR/jobs/600.rate"; lmplog "$T/w/log.lammps" 2200
 watch
 check "SLOW repeats while the job stays slow" "$(cat "$MDWATCH_STATE_DIR"/events/*600_SLOW.json | grep -c '"repeat": *"1"')" "1"
+printf '%s\n' "605|RUNNING|again|n2,n1|1:00|4:00:00|$T/w|None||(null)" "606|RUNNING|other|n1,n3|1:00|4:00:00|$T/w|None||(null)" >> "$FAKE_DIR/squeue.txt"
+watch
+check "a job starting on a SLOW job's nodes is flagged" "$(python3 -c 'import json,sys; print([json.load(open(f)).get("slow_nodes_of", "") for f in sys.argv[1:]])' "$MDWATCH_STATE_DIR"/events/*_60[56]_STARTED.json)" "['600', '']"
 
 # a log larger than a pipe buffer must not abort the pass with SIGPIPE
 setup

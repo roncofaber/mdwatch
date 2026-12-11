@@ -21,6 +21,7 @@ mdwatch status
 | `mdwatch events [N]` | last N events, one line each |
 | `mdwatch show JOBID [LINES]` | the job's latest event, workdir, and the tail of its stdout/stderr |
 | `mdwatch wait JOBID... [--dir DIR]... [--timeout S] [--any\|--fail-fast] [--on EVENT,...]` | block until the jobs end; exit 0 if all finished, 1 otherwise, 124 on timeout. `--any` returns when the first job ends, `--fail-fast` when one ends other than FINISHED; the jobs still running are listed on stderr. `--dir DIR` adds your queued jobs whose workdir is DIR or below it, including jobs submitted while waiting. `--on SLOW,STALLED,PENDING_TOO_LONG` returns 3 when a watched job raises one of these events after the wait started |
+| `mdwatch cancel JOBID... -m WHY` | record why, then `scancel`: the `CANCELLED` event carries `cancel_reason`, and `wait` reports `CANCELLED_EXPECTED`, which `--fail-fast` and the exit code do not count as a failure |
 | `mdwatch status` | configuration and scheduler state |
 | `mdwatch watch` | one poll pass (the scheduler runs this) |
 | `mdwatch install` / `remove` | schedule or unschedule the watcher |
@@ -30,7 +31,7 @@ mdwatch status
 | Event | When |
 |---|---|
 | `SUBMITTED` | job first seen pending |
-| `STARTED` | job begins running |
+| `STARTED` | job begins running; `slow_nodes_of` names an earlier `SLOW` job (last `MDWATCH_SLOW_MEMORY` days) whose node set this job contains or, with two or more nodes, lies inside, and the push goes at high priority |
 | `REQUEUED` | running job went back to pending |
 | `PENDING_TOO_LONG` | job eligible to start has pended for its `pend_warn` time (opt-in, see below); carries the pending `reason`, `pending_hours`, `pending_minutes` and, when it waits on `Priority`, `ahead_own`: your eligible jobs in the same partition that SLURM ranks above it (lower them with `scontrol update JobId=J Nice=100`) |
 | `DEPENDENCY_NEVER_SATISFIED` | pending job's reason became `DependencyNeverSatisfied`: a job it depends on ended in a state the dependency rules out (e.g. `afterok` on a failed job), so it will never start unless the dependency is changed |
@@ -136,6 +137,7 @@ MDWATCH_RATE_SEVERE=30      # below this percent of the expected rate, SLOW push
 MDWATCH_SLOW_REPEAT=3       # hours between repeated SLOW events while a job stays slow; 0 = once
 MDWATCH_SLOW_CHECK=         # command run with the job id on SLOW, e.g. a per-node health check; its output
                             # lines ("NODE WHY") go in the event as suspect_nodes and in the push
+MDWATCH_SLOW_MEMORY=14      # days a SLOW job's node set is remembered for slow_nodes_of
 MDWATCH_RATE_WARMUP=10      # minutes of running before the rate is measured
 MDWATCH_RATE_WINDOW=20      # minutes per rate measurement
 MDWATCH_STALL_MINUTES=0     # default stall window; 0 = only jobs tagged stall=N

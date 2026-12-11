@@ -16,6 +16,8 @@
 #                                       or below it, including jobs submitted while waiting;
 #                                       --on EVENT,... returns 3 when a job raises one of these events
 #                                       (e.g. SLOW,STALLED,PENDING_TOO_LONG) after the wait started
+#   mdwatch cancel JOBID... -m WHY      record why, then scancel: the CANCELLED event carries the reason and
+#                                       wait reports CANCELLED_EXPECTED, which does not count as a failure
 #   mdwatch status                      show watcher configuration
 #   mdwatch install                     create dirs, config, hooks, cron or systemd timer
 #   mdwatch daemon                      foreground poll loop (last-resort scheduler)
@@ -42,7 +44,7 @@
 
 set -euo pipefail
 
-VERSION="0.13.0"
+VERSION="0.14.0"
 
 MDWATCH_STATE_DIR="${MDWATCH_STATE_DIR:-$HOME/.local/state/mdwatch}"
 MDWATCH_CONFIG="${MDWATCH_CONFIG:-$HOME/.config/mdwatch/config.env}"
@@ -77,6 +79,7 @@ load_config() {
     MDWATCH_RATE_DROP="${MDWATCH_RATE_DROP:-25}"
     MDWATCH_RATE_SEVERE="${MDWATCH_RATE_SEVERE:-30}"
     MDWATCH_SLOW_REPEAT="${MDWATCH_SLOW_REPEAT:-3}"
+    MDWATCH_SLOW_MEMORY="${MDWATCH_SLOW_MEMORY:-14}"
     MDWATCH_RATE_WARMUP="${MDWATCH_RATE_WARMUP:-10}"
     MDWATCH_RATE_WINDOW="${MDWATCH_RATE_WINDOW:-20}"
     MDWATCH_KEEP_HOURS="${MDWATCH_KEEP_HOURS:-48}"
@@ -319,7 +322,7 @@ load_known() {
 save_known() {
     local f="$MDWATCH_STATE_DIR/known_jobs" j keep=$(( MDWATCH_KEEP_HOURS * 3600 ))
     for j in "${!K_STATE[@]}"; do
-        (( NOW - ${K_TIME[$j]:-0} > keep )) && { unset "K_STATE[$j]"; rm -f "$MDWATCH_STATE_DIR/jobs/$j" "$MDWATCH_STATE_DIR/jobs/$j.rate" "$MDWATCH_STATE_DIR/jobs/$j.slow"; continue; }
+        (( NOW - ${K_TIME[$j]:-0} > keep )) && { unset "K_STATE[$j]"; rm -f "$MDWATCH_STATE_DIR/jobs/$j" "$MDWATCH_STATE_DIR/jobs/$j.rate" "$MDWATCH_STATE_DIR/jobs/$j.slow" "$MDWATCH_STATE_DIR/intent/$j"; continue; }
         printf '%s|%s|%s|%s|%s|%s\n' "$j" "${K_STATE[$j]}" "${K_FLAGS[$j]:-}" "${K_TIME[$j]:-}" "${K_TAGS[$j]:-}" "${K_PEND[$j]:-}"
     done > "$f.tmp"
     mv "$f.tmp" "$f"
@@ -429,15 +432,19 @@ check_rate() {
         awk -v r="$rate" -v x="$expected" -v p="$MDWATCH_RATE_SEVERE" 'BEGIN { exit !(r < x * p / 100) }' && severe=1
         [[ -n "$last_slow" ]] && repeat=1
         (( severe )) && ntags="${tags:+$tags }notify=urgent"
-        local suspects="" cmd=()
+        local suspects="" cmd=() checked="" out
         if [[ -n "${MDWATCH_SLOW_CHECK:-}" ]]; then
             read -r -a cmd <<< "$MDWATCH_SLOW_CHECK"
-            suspects=$(timeout 120 "${cmd[@]}" "$jobid" 2>/dev/null | head -n 20 | paste -sd ';' | sed 's/;/; /g' || true)
+            if out=$(timeout 120 "${cmd[@]}" "$jobid" 2>/dev/null); then
+                suspects=$(head -n 20 <<< "$out" | sed '/^$/d' | paste -sd ';' | sed 's/;/; /g')
+                [[ -n "$suspects" ]] || checked="; node check found no suspect (interconnect or the node set as a whole?)"
+            fi
         fi
+        (( repeat )) || remember_slow_nodes "$jobid" "$node"
         fire "$(emit_event "$jobid" "$name" SLOW node "$node" elapsed "$elapsed" rate "$rate" expected_rate "$expected" \
             severe "$severe" repeat "$repeat" suspect_nodes "$suspects" log "$log" ${extra[@]+"${extra[@]}"} \
             workdir "$workdir" tags "$tags")" SLOW
-        queue_notify "$jobid" "$name" SLOW "on $node: $rate steps/s, expected $expected$( ((repeat)) && echo ', still')${suspects:+; suspects: $suspects}" "$ntags"
+        queue_notify "$jobid" "$name" SLOW "on $node: $rate steps/s, expected $expected$( ((repeat)) && echo ', still')${suspects:+; suspects: $suspects}$checked" "$ntags"
         echo "$NOW" > "$slowf"
     fi
 
@@ -591,11 +598,13 @@ finish_jobs() {
             done < <(MDWATCH_JOB_ID="$jobid" MDWATCH_JOB_STATE="$state" MDWATCH_JOB_STDOUT="$stdout" MDWATCH_JOB_STDERR="$stderr" \
                 run_probe "$probe" final "$workdir" "$(tag_value "$tags" watch)")
         fi
+        local why=""
+        [[ "$state" == CANCELLED ]] && why=$(cancel_reason "$jobid")
         fire "$(emit_event "$jobid" "$name" "$state" exitcode "$exitcode" node "$node" elapsed "$elapsed" \
             timelimit "$limit" time_used "$time_used" cpus "$ncpu" cpu_efficiency "$cpu_eff" \
             max_rss "$mem" req_mem "$reqmem" workdir "$workdir" stdout "$stdout" stderr "$stderr" \
-            ${final[@]+"${final[@]}"} tags "$tags")" "$state"
-        queue_notify "$jobid" "$name" "$state" "after $elapsed${exitcode:+ (exit $exitcode)}" "$tags"
+            cancel_reason "$why" ${final[@]+"${final[@]}"} tags "$tags")" "$state"
+        queue_notify "$jobid" "$name" "$state" "after $elapsed${exitcode:+ (exit $exitcode)}${why:+ (requested: $why)}" "$tags"
         K_STATE[$jobid]=$state; K_TIME[$jobid]=$NOW; K_TAGS[$jobid]=$tags
     done < <(sacct ${args[@]+"${args[@]}"} -X -n --parsable2 --expand-patterns -j "$ids" \
         -o JobID,State,JobName,Elapsed,NodeList,ExitCode,WorkDir,StdOut,StdErr,Timelimit,TotalCPU,AllocCPUS,ReqMem,Comment 2>/dev/null || true)
@@ -637,8 +646,12 @@ cmd_watch() {
                 ;;
             RUNNING|COMPLETING|SUSPENDED|STAGE_OUT|SIGNALING|RESIZING)
                 if [[ -z "$prev" || "$prev" == PENDING ]]; then
-                    fire "$(emit_event "$jobid" "$name" STARTED node "$node" timelimit "$limit" workdir "$workdir" tags "$tags")" STARTED
-                    queue_notify "$jobid" "$name" STARTED "on $node" "$tags"
+                    local before
+                    before=$(slow_nodes_before "$jobid" "$node")
+                    fire "$(emit_event "$jobid" "$name" STARTED node "$node" timelimit "$limit" workdir "$workdir" \
+                        slow_nodes_of "$before" tags "$tags")" STARTED
+                    queue_notify "$jobid" "$name" STARTED "on $node${before:+; same nodes as SLOW job $before}" \
+                        "$tags${before:+ notify=high}"
                 fi
                 state=RUNNING
                 check_running "$jobid" "$name" "$elapsed" "$limit" "$workdir" "$node"
@@ -735,6 +748,61 @@ jobs_under() {
         { for (i = 1; i <= n; i++) if ($2 == d[i] || index($2, d[i] "/") == 1) { print $1; next } }'
 }
 
+expand_nodes() {
+    local list
+    list=$(scontrol show hostnames "$1" 2>/dev/null) && [[ -n "$list" ]] || list=${1//,/$'\n'}
+    sort -u <<< "$list" | paste -sd ' '
+}
+
+# SLOW node sets of the last MDWATCH_SLOW_MEMORY days, one "TIME|JOBID|NODES" line each
+remember_slow_nodes() {
+    local f="$MDWATCH_STATE_DIR/slow_nodesets" keep=$(( NOW - MDWATCH_SLOW_MEMORY * 86400 ))
+    [[ -n "$2" && "$2" != "(null)" ]] || return 0
+    { [[ -f "$f" ]] && awk -F'|' -v k="$keep" '$1 >= k' "$f"; printf '%s|%s|%s\n' "$NOW" "$1" "$(expand_nodes "$2")"; } > "$f.tmp"
+    mv "$f.tmp" "$f"
+}
+
+# the earlier SLOW job whose node set contains this job's nodes or lies inside them
+slow_nodes_before() {
+    local f="$MDWATCH_STATE_DIR/slow_nodesets"
+    [[ -s "$f" && -n "$2" && "$2" != "(null)" ]] || return 0
+    awk -F'|' -v j="$1" -v k=$(( NOW - MDWATCH_SLOW_MEMORY * 86400 )) -v cur="$(expand_nodes "$2")" '
+        BEGIN { n = split(cur, c, " "); for (i = 1; i <= n; i++) in_cur[c[i]] = 1 }
+        $1 >= k && $2 != j {
+            m = split($3, p, " "); hit = 0
+            for (i = 1; i <= m; i++) hit += (p[i] in in_cur)
+            if (hit == m || (hit == n && n > 1)) found = $2
+        }
+        END { if (found != "") print found }' "$f"
+}
+
+# the reason given to mdwatch cancel for a job, if any
+cancel_reason() {
+    local f="$MDWATCH_STATE_DIR/intent/$1"
+    [[ -s "$f" ]] && cut -d'|' -f2- "$f"
+    return 0
+}
+
+cmd_cancel() {
+    local ids=() why="" id
+    while (( $# )); do
+        case "$1" in
+            -m) why="${2:-}"; shift 2 ;;
+            *) [[ "$1" =~ ^[0-9]+(_[0-9]+)?$ ]] || { echo "mdwatch cancel: not a job id: $1" >&2; return 2; }
+               ids+=("$1"); shift ;;
+        esac
+    done
+    (( ${#ids[@]} )) && [[ -n "$why" ]] || { echo "usage: mdwatch cancel JOBID... -m WHY" >&2; return 2; }
+    load_config
+    mkdir -p "$MDWATCH_STATE_DIR/intent"
+    for id in "${ids[@]}"; do printf '%s|%s\n' "$(date +%s)" "${why//$'\n'/ }" > "$MDWATCH_STATE_DIR/intent/$id"; done
+    local args=()
+    mapfile -t args < <(cluster_args)
+    scancel ${args[@]+"${args[@]}"} "${ids[@]}" && return 0
+    for id in "${ids[@]}"; do rm -f "$MDWATCH_STATE_DIR/intent/$id"; done
+    return 1
+}
+
 cmd_wait() {
     local ids=() dirs=() timeout=0 stop_on="" on="" t0 st f
     while (( $# )); do
@@ -768,10 +836,11 @@ cmd_wait() {
             done
             s=$(terminal_state "$id")
             [[ -n "$s" ]] || continue
+            [[ "$s" == CANCELLED && -n "$(cancel_reason "$id")" ]] && s=CANCELLED_EXPECTED
             done_state[$id]=$s
             echo "$id $s"
-            [[ "$s" == FINISHED ]] || rc=1
-            if [[ $stop_on == any || ( $stop_on == fail && $s != FINISHED ) ]] && (( ${#done_state[@]} < ${#ids[@]} )); then
+            [[ "$s" == FINISHED || "$s" == CANCELLED_EXPECTED ]] || rc=1
+            if [[ $stop_on == any || ( $stop_on == fail && $s != FINISHED && $s != CANCELLED_EXPECTED ) ]] && (( ${#done_state[@]} < ${#ids[@]} )); then
                 echo "still waiting on: $(for j in "${ids[@]}"; do [[ -n "${done_state[$j]:-}" ]] || printf '%s ' "$j"; done)" >&2
                 return "$rc"
             fi
@@ -865,6 +934,8 @@ cmd_install() {
 # MDWATCH_SLOW_REPEAT=3        # hours between repeated SLOW events while a job stays slow; 0 = once
 # MDWATCH_SLOW_CHECK=          # command run with the job id on SLOW; its output lines ("NODE WHY") go in
 #                              # the event as suspect_nodes and in the push
+# MDWATCH_SLOW_MEMORY=14       # days a SLOW job's node set is remembered; a job starting on the same set
+#                              # gets slow_nodes_of in its STARTED event and a high-priority push
 # MDWATCH_RATE_WARMUP=10       # minutes of a job's run before its rate is measured
 # MDWATCH_RATE_WINDOW=20       # minutes per rate measurement
 # MDWATCH_STALL_MINUTES=0      # STALLED after this many minutes without output; 0 = only jobs tagged stall=N
@@ -921,6 +992,7 @@ case "${1:-}" in
     events)  shift; cmd_events "$@" ;;
     show)    shift; cmd_show "$@" ;;
     wait)    shift; cmd_wait "$@" ;;
+    cancel)  shift; cmd_cancel "$@" ;;
     status)  shift; cmd_status "$@" ;;
     install) shift; cmd_install "$@" ;;
     daemon)  shift; cmd_daemon "$@" ;;
