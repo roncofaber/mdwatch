@@ -74,7 +74,10 @@ Build: integrate into mdwatch, reuse the generic parts of theseus-lab's console 
   agents/ID/notes.md                      the agent's durable state, its brief after a restart
   hooks.d/  probes/                       as today
   lease                                   collector lease
-  logs/                                   collector and hook logs
+  collector/state.json                    the collector's job memory, rewritten by the lease holder only
+  events/  intent/                        today's per-event JSON files and cancel reasons, same format
+  hosts/HOST                              one heartbeat file per login node
+  logs/                                   collector and hook logs, warnings.log
 ```
 
 - Every file is written to a temporary name in the same directory and renamed into place (atomic on NFS). Nothing is edited in place except by its single owner.
