@@ -189,6 +189,17 @@ echo "990|RUNNING|c|n1|1:00|1:00:00|$T/w|None||(null)" > "$FAKE_DIR/squeue.txt";
 : > "$FAKE_DIR/squeue.txt"; watch
 check "CANCELLED event carries the reason" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["cancel_reason"])' "$(ls "$MDWATCH_STATE_DIR"/events/*990_CANCELLED.json)")" "bad nodes"
 
+# a wait hands its unreported jobs to a newer installed version
+setup
+cp "$MDWATCH" "$T/mdwatch"
+MDWATCH_WAIT_INTERVAL=1 "$T/mdwatch" wait 996 --timeout 60 > "$T/wait.out" 2>&1 &
+sleep 2
+sed -i 's/^VERSION=.*/VERSION="9.9.9"/; /^cmd_wait() {/a : > "$FAKE_DIR/started.$VERSION"' "$T/mdwatch"
+for _ in $(seq 20); do [[ -e "$FAKE_DIR/started.9.9.9" ]] && break; sleep 0.5; done
+echo "996|COMPLETED|w|00:00:01|n1|0:0|$T/w|||00:10:00|0:01|1|1G|" > "$FAKE_DIR/sacct.txt"
+wait $!; rc=$?
+check "wait re-execs the upgraded version" "$([[ -e "$FAKE_DIR/started.9.9.9" ]] && echo 1) $(cat "$T/wait.out") rc=$rc" "1 996 FINISHED rc=0"
+
 # wait survives a transient sacct failure instead of dying silently
 setup
 cat > "$T/bin/sacct" <<'SH'
