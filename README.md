@@ -20,7 +20,7 @@ mdwatch status
 |---|---|
 | `mdwatch events [N]` | last N events, one line each |
 | `mdwatch show JOBID [LINES]` | the job's latest event, workdir, and the tail of its stdout/stderr |
-| `mdwatch wait JOBID... [--timeout S] [--any\|--fail-fast]` | block until the jobs end; exit 0 if all finished, 1 otherwise, 124 on timeout. `--any` returns when the first job ends, `--fail-fast` when one ends other than FINISHED; the jobs still running are listed on stderr |
+| `mdwatch wait JOBID... [--dir DIR]... [--timeout S] [--any\|--fail-fast] [--on EVENT,...]` | block until the jobs end; exit 0 if all finished, 1 otherwise, 124 on timeout. `--any` returns when the first job ends, `--fail-fast` when one ends other than FINISHED; the jobs still running are listed on stderr. `--dir DIR` adds your queued jobs whose workdir is DIR or below it, including jobs submitted while waiting. `--on SLOW,STALLED,PENDING_TOO_LONG` returns 3 when a watched job raises one of these events after the wait started |
 | `mdwatch status` | configuration and scheduler state |
 | `mdwatch watch` | one poll pass (the scheduler runs this) |
 | `mdwatch install` / `remove` | schedule or unschedule the watcher |
@@ -36,7 +36,7 @@ mdwatch status
 | `DEPENDENCY_NEVER_SATISFIED` | pending job's reason became `DependencyNeverSatisfied`: a job it depends on ended in a state the dependency rules out (e.g. `afterok` on a failed job), so it will never start unless the dependency is changed |
 | `NEAR_TIMEOUT` | elapsed time passed `MDWATCH_WALLTIME_WARN` percent of the limit (default 90, per job `walltime_warn`) |
 | `STALLED` | running job produced no output for the stall window (opt-in, see below) |
-| `SLOW` | a `rate=` job's probe reported progress more than `MDWATCH_RATE_DROP` percent slower than expected (opt-in, see below); carries `node`, `rate`, `expected_rate`, `log` and the probe's own keys (`lammps_log` for LAMMPS) |
+| `SLOW` | a `rate=` job's probe reported progress more than `MDWATCH_RATE_DROP` percent slower than expected (opt-in, see below); carries `node`, `rate`, `expected_rate`, `severe` (1 below `MDWATCH_RATE_SEVERE` percent of the expected rate, pushed at urgent priority), `repeat` (1 for a repeat), `log` and the probe's own keys (`lammps_log` for LAMMPS); repeated every `MDWATCH_SLOW_REPEAT` hours while the job stays slow |
 | `SHORT_OF_TARGET` | a `target` job will stop before its target step: two measurements in a row project, at the measured rate, a final step below the target within the time left (walltime, or the probe's `stop_after` if sooner) (opt-in, see below); carries `step`, `target`, `rate`, `projected_step`, `remaining_seconds`, `needed_seconds` |
 | `FINISHED`, `FAILED`, `TIMEOUT`, `CANCELLED`, `OUT_OF_MEMORY`, `NODE_FAIL`, `PREEMPTED`, `BOOT_FAIL`, `DEADLINE` | terminal state from accounting |
 
@@ -84,7 +84,7 @@ sbatch --comment=mdwatch:stall=30,notify=high job.sh
 | `watch=PATH` | also count changes under PATH as activity |
 | `walltime_warn=PCT` / `walltime_warn=off` | NEAR_TIMEOUT at PCT percent of the limit, or never (e.g. for segments that stop themselves before the limit) |
 | `pend_warn=DUR` / `pend_warn=PCT%[:MIN[:MAX]]` / `pend_warn=off` | emit `PENDING_TOO_LONG` once when the job has pended DUR (`N` or `Nh` hours, `Nm` minutes) or PCT percent of its time limit, clamped to MIN and MAX, since it became eligible; e.g. `pend_warn=25%:1h:12h`. Time spent waiting on a dependency (`Dependency`) or a `--begin` time (`BeginTime`) does not count. An invalid value disables the warning for that job and is listed by `mdwatch status`; `off` overrides `MDWATCH_PEND_WARN` |
-| `rate=STEPS_PER_S` | after `MDWATCH_RATE_WARMUP` minutes, measure the progress rate reported by the job's probe (default `lammps`: timesteps of the newest LAMMPS log under the workdir or `watch=` path) over `MDWATCH_RATE_WINDOW` minutes; emit `SLOW` once if it is more than `MDWATCH_RATE_DROP` percent below STEPS_PER_S. Set it below the spread of healthy nodes |
+| `rate=STEPS_PER_S` | after `MDWATCH_RATE_WARMUP` minutes, measure the progress rate reported by the job's probe (default `lammps`: timesteps of the newest LAMMPS log under the workdir or `watch=` path) over `MDWATCH_RATE_WINDOW` minutes; emit `SLOW` if it is more than `MDWATCH_RATE_DROP` percent below STEPS_PER_S, again every `MDWATCH_SLOW_REPEAT` hours while it stays slow. Set it below the spread of healthy nodes |
 | `target` / `target=STEP` | emit `SHORT_OF_TARGET` once if the run will not reach its target step: the probe's `target` (LAMMPS: the last `run N [upto]`), or STEP. Needs no expected rate. Use it on runs that must finish in this job, not on intermediate segments of a chain |
 | `probe=NAME` | progress probe for `rate=` and the terminal event (see [Probes](#probes)) |
 | `lammps` | same as `probe=lammps` without `rate=`: load-imbalance figures in the terminal event |
@@ -132,6 +132,8 @@ MDWATCH_PEND_WARN=          # default pend_warn for every job, e.g. 25%:1h:12h; 
 MDWATCH_PROBES_DIR=~/.config/mdwatch/probes.d   # user probes, searched before the shipped ones
 MDWATCH_PROBE_TIMEOUT=20    # seconds a probe may run
 MDWATCH_RATE_DROP=25        # SLOW when a rate= job is this percent below its expected rate
+MDWATCH_RATE_SEVERE=30      # below this percent of the expected rate, SLOW pushes at urgent priority
+MDWATCH_SLOW_REPEAT=3       # hours between repeated SLOW events while a job stays slow; 0 = once
 MDWATCH_RATE_WARMUP=10      # minutes of running before the rate is measured
 MDWATCH_RATE_WINDOW=20      # minutes per rate measurement
 MDWATCH_STALL_MINUTES=0     # default stall window; 0 = only jobs tagged stall=N

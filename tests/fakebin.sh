@@ -10,6 +10,7 @@ make_fakebin() {
     cat > "$bin/squeue" <<'SH'
 #!/usr/bin/env bash
 [[ "$*" == *%Q* ]] && { cat "$FAKE_DIR/squeue_prio.txt" 2>/dev/null; exit 0; }
+[[ "$*" == *"%i|%Z"* ]] && { awk -F'|' '{ print $1 "|" $7 }' "$FAKE_DIR/squeue.txt" 2>/dev/null; exit 0; }
 cat "$FAKE_DIR/squeue.txt" 2>/dev/null
 SH
     cat > "$bin/sacct" <<'SH'
