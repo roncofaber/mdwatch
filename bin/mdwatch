@@ -44,7 +44,7 @@
 
 set -euo pipefail
 
-VERSION="0.14.0"
+VERSION="0.14.1"
 
 MDWATCH_STATE_DIR="${MDWATCH_STATE_DIR:-$HOME/.local/state/mdwatch}"
 MDWATCH_CONFIG="${MDWATCH_CONFIG:-$HOME/.config/mdwatch/config.env}"
@@ -804,13 +804,16 @@ cmd_cancel() {
 }
 
 cmd_wait() {
-    local ids=() dirs=() timeout=0 stop_on="" on="" t0 st f
+    local ids=() dirs=() timeout=0 stop_on="" on="" t0="" st f rc=0 self
+    self=$(readlink -f "$0")
     while (( $# )); do
         case "$1" in
             --timeout) timeout="$2"; shift 2 ;;
             --any) stop_on=any; shift ;;
             --fail-fast) stop_on=fail; shift ;;
             --on) on="${2//,/ }"; shift 2 ;;
+            --since) t0="$2"; shift 2 ;;
+            --rc) rc="$2"; shift 2 ;;
             --dir) [[ -d ${2:-} ]] || { echo "mdwatch wait: not a directory: ${2:-}" >&2; return 2; }
                    dirs+=("$(readlink -f "$2")"); shift 2 ;;
             *) ids+=("${1%%.*}"); shift ;;
@@ -818,8 +821,8 @@ cmd_wait() {
     done
     (( ${#ids[@]} + ${#dirs[@]} )) || { echo "usage: mdwatch wait JOBID... [--dir DIR]... [--timeout SECONDS] [--any|--fail-fast] [--on EVENT,...]" >&2; return 2; }
     load_config
-    local start=$SECONDS id s rc=0
-    t0=$(date +%s)
+    local start=$SECONDS id s
+    [[ -n "$t0" ]] || t0=$(date +%s)
     declare -A done_state=()
     while :; do
         if (( ${#dirs[@]} )); then
@@ -847,7 +850,19 @@ cmd_wait() {
         done
         (( ${#done_state[@]} == ${#ids[@]} )) && return "$rc"
         (( timeout > 0 && SECONDS - start >= timeout )) && { echo "timeout after ${timeout}s" >&2; return 124; }
-        sleep 20
+        sleep "${MDWATCH_WAIT_INTERVAL:-20}"
+        # a wait can outlive an upgrade: hand the jobs not yet reported to the installed version
+        if [[ "$(sed -n 's/^VERSION="\(.*\)"$/\1/p' "$self" 2>/dev/null | head -n 1)" =~ ^[0-9.]+$ && \
+              "$(sed -n 's/^VERSION="\(.*\)"$/\1/p' "$self" | head -n 1)" != "$VERSION" ]]; then
+            local left=() d opts=()
+            for id in "${ids[@]}"; do [[ -n "${done_state[$id]:-}" ]] || left+=("$id"); done
+            for d in ${dirs[@]+"${dirs[@]}"}; do opts+=(--dir "$d"); done
+            [[ $stop_on == any ]] && opts+=(--any)
+            [[ $stop_on == fail ]] && opts+=(--fail-fast)
+            [[ -n "$on" ]] && opts+=(--on "${on// /,}")
+            (( timeout > 0 )) && opts+=(--timeout "$(( timeout - (SECONDS - start) > 1 ? timeout - (SECONDS - start) : 1 ))")
+            exec "$self" wait ${left[@]+"${left[@]}"} ${opts[@]+"${opts[@]}"} --since "$t0" --rc "$rc"
+        fi
     done
 }
 cmd_status() {
