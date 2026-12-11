@@ -1,10 +1,18 @@
+import os
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
 
+from . import fsutil
 from .config import Config
 from .emit import Emitter
-from .slurm import QueueRow, own_jobs_ahead, pend_warn_seconds
+from .slurm import (
+    QueueRow,
+    own_jobs_ahead,
+    pend_warn_seconds,
+    scontrol_paths,
+    to_seconds,
+)
 from .tags import tag_value, tags_str
 from .warnlog import warn_once
 
@@ -59,7 +67,7 @@ def check_pending(ctx: Ctx, row: QueueRow, js: "JobState", prev: str | None) -> 
         return
     if js.pend_since is None:
         js.pend_since = ctx.now
-        if prev is None:
+        if not prev:
             js.pend_since = _submit_epoch(row.submitted) or ctx.now
     if ctx.now - js.pend_since < secs or "pend" in js.flags:
         return
@@ -75,5 +83,67 @@ def check_pending(ctx: Ctx, row: QueueRow, js: "JobState", prev: str | None) -> 
     js.flags.add("pend")
 
 
+def _recent_file(path: str, depth: int, cutoff: float) -> bool:
+    def walk(d: str, level: int) -> bool:
+        try:
+            with os.scandir(d) as it:
+                for e in it:
+                    try:
+                        if e.is_file(follow_symlinks=False):
+                            if e.stat(follow_symlinks=False).st_mtime > cutoff:
+                                return True
+                        elif level < depth and e.is_dir(follow_symlinks=False) and walk(e.path, level + 1):
+                            return True
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+        return False
+
+    if os.path.isdir(path) and not os.path.islink(path):
+        return depth >= 1 and walk(path, 1)
+    try:
+        return os.path.isfile(path) and not os.path.islink(path) and os.stat(path).st_mtime > cutoff
+    except OSError:
+        return False
+
+
+def _job_active(ctx: Ctx, jobid: str, js: "JobState", workdir: str, minutes: int) -> bool:
+    if js.paths is None:
+        js.paths = scontrol_paths(jobid)
+    depth = int(ctx.cfg.get("stall_depth"))
+    cutoff = fsutil.now() - minutes * 60
+    for p in (*js.paths, tag_value(js.tags, "watch")):
+        if p and os.path.exists(p) and _recent_file(p, depth, cutoff):
+            return True
+    if not os.path.isdir(workdir):
+        return True
+    return _recent_file(workdir, depth, cutoff)
+
+
 def check_running(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
-    """Filled in by the running-job task."""
+    from .rate import check_rate
+
+    jobid, tags, flags = row.jobid, js.tags, js.flags
+    e, limit = to_seconds(row.elapsed), to_seconds(row.limit)
+    warn = tag_value(tags, "walltime_warn")
+    if warn != "off" and not warn.isdigit():
+        warn = str(ctx.cfg.get("walltime_warn"))
+    if warn != "off" and limit > 0 and "near" not in flags and e * 100 // limit >= int(warn):
+        _announce(ctx, jobid, js, row.name, "NEAR_TIMEOUT", {
+            "node": row.node, "elapsed": row.elapsed, "timelimit": row.limit,
+            "workdir": row.workdir, "tags": tags_str(tags)})
+        ctx.emit.notify(jobid, row.name, "NEAR_TIMEOUT", f"at {row.elapsed} of {row.limit}", tags)
+        flags.add("near")
+    stall_s = tag_value(tags, "stall") or str(ctx.cfg.get("stall_minutes"))
+    if stall_s.isdigit() and int(stall_s) > 0 and e > int(stall_s) * 60:
+        stall = int(stall_s)
+        if _job_active(ctx, jobid, js, row.workdir, stall):
+            flags.discard("stall")
+        elif "stall" not in flags:
+            _announce(ctx, jobid, js, row.name, "STALLED", {
+                "node": row.node, "elapsed": row.elapsed, "timelimit": row.limit,
+                "workdir": row.workdir, "idle_minutes": str(stall), "tags": tags_str(tags)})
+            ctx.emit.notify(jobid, row.name, "STALLED", f"on {row.node}: no output for {stall} min", tags)
+            flags.add("stall")
+    check_rate(ctx, row, js)

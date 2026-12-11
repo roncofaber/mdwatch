@@ -46,6 +46,7 @@ class JobState:
     pend_since: int | None = None
     rate: tuple[str, int, int] | None = None
     slow_at: int | None = None
+    paths: tuple[str, str] | None = None
     counts: dict[str, int] = field(default_factory=dict)
 
 
@@ -65,12 +66,14 @@ def _from_json(data: dict) -> CollectorState:
     jobs = {}
     for jid, j in data["jobs"].items():
         rate = j.get("rate")
+        paths = j.get("paths")
         jobs[str(jid)] = JobState(
             state=str(j["state"]), flags=set(j.get("flags", [])), time=int(j["time"]),
             tags=[str(t) for t in j.get("tags", [])],
             pend_since=None if j.get("pend_since") is None else int(j["pend_since"]),
             rate=None if rate is None else (str(rate[0]), int(rate[1]), int(rate[2])),
             slow_at=None if j.get("slow_at") is None else int(j["slow_at"]),
+            paths=None if paths is None else (str(paths[0]), str(paths[1])),
             counts={str(k): int(v) for k, v in j.get("counts", {}).items()},
         )
     return CollectorState(
@@ -134,7 +137,8 @@ def save_state(home: Path, st: CollectorState) -> None:
         "jobs": {
             jid: {
                 "state": j.state, "flags": sorted(j.flags), "time": j.time, "tags": j.tags,
-                "pend_since": j.pend_since, "rate": j.rate, "slow_at": j.slow_at, "counts": j.counts,
+                "pend_since": j.pend_since, "rate": j.rate, "slow_at": j.slow_at,
+                "paths": j.paths, "counts": j.counts,
             }
             for jid, j in st.jobs.items()
         },
