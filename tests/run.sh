@@ -223,7 +223,8 @@ lmplog() {  # lmplog FILE STEP [multi]
 }
 backdate() { awk -F'|' -v OFS='|' '{ $2 -= 1500; print }' "$1" > "$1.t" && mv "$1.t" "$1"; }
 setup
-echo 'MDWATCH_NTFY_TOPIC=t' > "$MDWATCH_CONFIG"
+printf '#!/usr/bin/env bash\necho "n2 SLOW_CLOCK 799MHz job $1"\n' > "$T/bin/nodecheck"; chmod +x "$T/bin/nodecheck"
+printf 'MDWATCH_NTFY_TOPIC=t\nMDWATCH_SLOW_CHECK=nodecheck\n' > "$MDWATCH_CONFIG"
 mkdir -p "$T/w" "$T/v"
 lmplog "$T/w/log.lammps" 1000; lmplog "$T/v/log.lammps" 1000 multi
 printf '%s\n' "600|RUNNING|slow|n1,n2|30:00|4:00:00|$T/w|None||mdwatch:rate=10" \
@@ -239,6 +240,7 @@ check "SLOW when the rate drops, not for a healthy job" "$(events)" "600_SLOW 60
 f=$(ls "$MDWATCH_STATE_DIR"/events/*600_SLOW.json)
 check "SLOW carries nodes and rates" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["node"], e["expected_rate"], float(e["rate"]) < 1, e["severe"])' "$f")" "n1,n2 10 True 1"
 check "a severe SLOW pushes at urgent priority" "$(grep -c 'Priority: 5' "$FAKE_DIR/curl.log")" "1"
+check "SLOW names the suspects from MDWATCH_SLOW_CHECK" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["suspect_nodes"])' "$f") $(grep -c 'suspects: n2 SLOW_CLOCK' "$FAKE_DIR/curl.log")" "n2 SLOW_CLOCK 799MHz job 600 1"
 backdate "$MDWATCH_STATE_DIR/jobs/600.rate"; lmplog "$T/w/log.lammps" 2100
 watch
 check "SLOW does not repeat within MDWATCH_SLOW_REPEAT" "$(events)" "600_SLOW 600_STARTED 601_STARTED 602_STARTED "

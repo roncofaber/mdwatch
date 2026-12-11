@@ -36,7 +36,7 @@ mdwatch status
 | `DEPENDENCY_NEVER_SATISFIED` | pending job's reason became `DependencyNeverSatisfied`: a job it depends on ended in a state the dependency rules out (e.g. `afterok` on a failed job), so it will never start unless the dependency is changed |
 | `NEAR_TIMEOUT` | elapsed time passed `MDWATCH_WALLTIME_WARN` percent of the limit (default 90, per job `walltime_warn`) |
 | `STALLED` | running job produced no output for the stall window (opt-in, see below) |
-| `SLOW` | a `rate=` job's probe reported progress more than `MDWATCH_RATE_DROP` percent slower than expected (opt-in, see below); carries `node`, `rate`, `expected_rate`, `severe` (1 below `MDWATCH_RATE_SEVERE` percent of the expected rate, pushed at urgent priority), `repeat` (1 for a repeat), `log` and the probe's own keys (`lammps_log` for LAMMPS); repeated every `MDWATCH_SLOW_REPEAT` hours while the job stays slow |
+| `SLOW` | a `rate=` job's probe reported progress more than `MDWATCH_RATE_DROP` percent slower than expected (opt-in, see below); carries `node`, `rate`, `expected_rate`, `severe` (1 below `MDWATCH_RATE_SEVERE` percent of the expected rate, pushed at urgent priority), `repeat` (1 for a repeat), `suspect_nodes` (output of `MDWATCH_SLOW_CHECK`), `log` and the probe's own keys (`lammps_log` for LAMMPS); repeated every `MDWATCH_SLOW_REPEAT` hours while the job stays slow |
 | `SHORT_OF_TARGET` | a `target` job will stop before its target step: two measurements in a row project, at the measured rate, a final step below the target within the time left (walltime, or the probe's `stop_after` if sooner) (opt-in, see below); carries `step`, `target`, `rate`, `projected_step`, `remaining_seconds`, `needed_seconds` |
 | `FINISHED`, `FAILED`, `TIMEOUT`, `CANCELLED`, `OUT_OF_MEMORY`, `NODE_FAIL`, `PREEMPTED`, `BOOT_FAIL`, `DEADLINE` | terminal state from accounting |
 
@@ -134,6 +134,8 @@ MDWATCH_PROBE_TIMEOUT=20    # seconds a probe may run
 MDWATCH_RATE_DROP=25        # SLOW when a rate= job is this percent below its expected rate
 MDWATCH_RATE_SEVERE=30      # below this percent of the expected rate, SLOW pushes at urgent priority
 MDWATCH_SLOW_REPEAT=3       # hours between repeated SLOW events while a job stays slow; 0 = once
+MDWATCH_SLOW_CHECK=         # command run with the job id on SLOW, e.g. a per-node health check; its output
+                            # lines ("NODE WHY") go in the event as suspect_nodes and in the push
 MDWATCH_RATE_WARMUP=10      # minutes of running before the rate is measured
 MDWATCH_RATE_WINDOW=20      # minutes per rate measurement
 MDWATCH_STALL_MINUTES=0     # default stall window; 0 = only jobs tagged stall=N
