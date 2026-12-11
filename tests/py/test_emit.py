@@ -1,0 +1,41 @@
+import json
+import time
+from unittest.mock import ANY
+
+from mdwatch.emit import Emitter
+from mdwatch.journal import journal_files, read_from
+
+
+def test_event_file_matches_bash_format(cfg, journal):
+    p = Emitter(cfg, journal, 1).emit("7", 'a "b"', "STARTED", 1, {"node": "n1", "empty": ""})
+    assert json.loads(p.read_text()) == {"timestamp": ANY, "cluster": "local", "user": "tester", "jobid": "7",
+                                         "name": 'a "b"', "state": "STARTED", "node": "n1"}
+    assert list(json.loads(p.read_text()))[:6] == ["timestamp", "cluster", "user", "jobid", "name", "state"]
+    assert p.read_text().startswith('{\n  "timestamp": "')
+
+
+def test_journal_record(cfg, journal):
+    Emitter(cfg, journal, 5).emit("7", "j", "FAILED", 2, {"node": "n1"})
+    rec, _ = read_from(journal_files(cfg.home)[0], 0)
+    rec = rec[0]
+    assert (rec["kind"], rec["id"], rec["collector_epoch"]) == ("job_event", "local:7:FAILED:2", 5)
+    assert (rec["jobid"], rec["state"], rec["node"]) == ("7", "FAILED", "n1")
+
+
+def test_hook_state_filter_and_env(cfg, journal, tmp_path):
+    cfg.hooks_dir.mkdir(parents=True)
+    out = tmp_path / "out"
+    for name, states in (("a", "FAILED"), ("b", "")):
+        hook = cfg.hooks_dir / name
+        hook.write_text(f"#!/bin/sh\n# mdwatch-states: {states}\n"
+                        f'{{ echo "$MDWATCH_EVENT_FILE"; cat; }} > {out}.{name}\n')
+        hook.chmod(0o755)
+    p = Emitter(cfg, journal, 1).emit("7", "j", "STARTED", 1, {})
+    for _ in range(100):
+        if (tmp_path / "out.b").exists() and (tmp_path / "out.b").stat().st_size:
+            break
+        time.sleep(0.05)
+    lines = (tmp_path / "out.b").read_text().splitlines()
+    assert lines[0] == str(p)
+    assert json.loads("\n".join(lines[1:]))["state"] == "STARTED"
+    assert not (tmp_path / "out.a").exists()

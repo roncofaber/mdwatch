@@ -24,3 +24,22 @@ def run(tmp_path):
 @pytest.fixture
 def home(tmp_path):
     return tmp_path / "home"
+
+
+@pytest.fixture
+def cfg(tmp_path, monkeypatch):
+    from mdwatch.config import load_config
+
+    monkeypatch.setenv("MDWATCH_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("MDWATCH_USER", "tester")
+    monkeypatch.setenv("HOME", str(tmp_path / "userhome"))
+    monkeypatch.delenv("MDWATCH_CONFIG", raising=False)
+    monkeypatch.delenv("MDWATCH_HOOKS_DIR", raising=False)
+    return load_config()
+
+
+@pytest.fixture
+def journal(cfg):
+    from mdwatch.journal import Journal
+
+    return Journal(cfg.home, "testhost")
