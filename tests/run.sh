@@ -218,9 +218,9 @@ SH
 chmod +x "$T/bin/sacct"
 "$MDWATCH" wait 970 --timeout 2 >/dev/null 2>&1; rc=$?
 check "wait keeps waiting through sacct errors" "rc=$rc" "rc=124"
-cp "$T/bin/sacct" "$T/sacct.fake"
+make_fakebin "$T/fakebin2"; cp "$T/fakebin2/sacct" "$T/sacct.fake"
 tick
-sacct_s() { grep -- ' -S ' "$FAKE_DIR/sacct.log" | sed -n 's/.* -S \([^ ]*\) .*/\1/p' | sed -n "$1"; }
+sacct_s() { awk '{ for (i = 1; i < NF; i++) if ($i == "-S") print $(i + 1) }' "$FAKE_DIR/sacct.log" | sed -n "$1"; }
 cp "$T/sacct.fake" "$T/bin/sacct"; watch
 : > "$FAKE_DIR/sacct.log"
 cat > "$T/bin/sacct" <<'SH'
@@ -231,7 +231,8 @@ exit 1
 SH
 tick 60; watch
 cp "$T/sacct.fake" "$T/bin/sacct"; tick 60; watch
-check "a failed sacct keeps the catch-up window" "$(sacct_s '$p')" "$(sacct_s '1p')"
+first=$(sacct_s 1p)
+check "a failed sacct keeps the catch-up window" "$(sacct_s '$p')" "${first:-no -S call logged}"
 
 # show and wait honour config.env clusters
 setup
@@ -380,10 +381,16 @@ check "FAILED names a lost non-root error and the last thermo" "$(python3 -c 'im
 
 # finished jobs are forgotten after MDWATCH_KEEP_HOURS
 setup
-echo "MDWATCH_KEEP_HOURS=0" > "$MDWATCH_CONFIG"
+echo "1000|RUNNING|k|n1|1:00|1:00:00|$T/w|None||(null)" > "$FAKE_DIR/squeue.txt"
+echo "MDWATCH_KEEP_HOURS=48" > "$MDWATCH_CONFIG"
+watch
+: > "$FAKE_DIR/squeue.txt"
 echo "1000|COMPLETED|k|00:01:00|n1|0:0|$T/w|||00:10:00|0:01|1|1G|" > "$FAKE_DIR/sacct.txt"
-watch; tick 1; watch
-check "known_jobs is pruned" "$(jstatus '["known_jobs"]')" "0"
+watch
+kept=$(jstatus '["known_jobs"]')
+echo "MDWATCH_KEEP_HOURS=0" > "$MDWATCH_CONFIG"
+tick 1; watch
+check "known_jobs is pruned" "$kept $(jstatus '["known_jobs"]')" "1 0"
 
 # agent hook: runs are serialized, siblings see related failures, covered jobs are skipped
 setup
