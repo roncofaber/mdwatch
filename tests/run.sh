@@ -426,6 +426,19 @@ if "$MDWATCH" version | grep -q '^mdwatch 0\.'; then
         "$("$MDWATCH" wait 5 --since 1) | $("$MDWATCH" watch) | $("$MDWATCH" version)" "new wait 5 --since 1 | new watch | mdwatch 0.15.0"
     rm "$T/new"
     check "a missing new install falls back to 0.x" "$("$MDWATCH" watch 2>&1 | grep -c 'migrated install not found')" "1"
+    setup
+    mkdir -p "$MDWATCH_STATE_DIR"
+    echo "$MDWATCH" > "$MDWATCH_STATE_DIR/migrated"
+    check "a marker pointing back at 0.x is refused" "$("$MDWATCH" version 2>&1) $("$MDWATCH" status 2>&1 | grep -c 'points at this 0.x script')" "mdwatch 0.15.0 1"
+
+    setup
+    mkdir -p "$MDWATCH_STATE_DIR"
+    printf '#!/usr/bin/env bash\necho "$*" > "%s/new.args"\n' "$T" > "$T/new"; chmod +x "$T/new"
+    MDWATCH_WAIT_INTERVAL=1 "$MDWATCH" wait 997 --timeout 60 > "$T/wait.out" 2>&1 &
+    sleep 1
+    echo "$T/new" > "$MDWATCH_STATE_DIR/migrated"
+    wait $!
+    check "a running wait hands over to the new install" "$(grep -cE '^wait 997 .*--since [0-9]+' "$T/new.args" 2>/dev/null)" "1"
 fi
 
 echo "$pass passed, $fail failed"
