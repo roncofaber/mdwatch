@@ -61,7 +61,14 @@ def cmd_help(cfg, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_watch(cfg, args: argparse.Namespace) -> int:
+    from mdwatch.collector import run_pass
+
+    return run_pass(cfg)
+
+
 COMMANDS = {
+    "watch": cmd_watch,
     "version": cmd_version,
     "help": cmd_help,
 }

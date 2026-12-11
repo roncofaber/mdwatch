@@ -43,3 +43,19 @@ def journal(cfg):
     from mdwatch.journal import Journal
 
     return Journal(cfg.home, "testhost")
+
+
+@pytest.fixture
+def fake_slurm(tmp_path, monkeypatch):
+    bindir, fake = tmp_path / "bin", tmp_path / "fake"
+    fake.mkdir()
+    subprocess.run(
+        ["bash", "-c", f"source {ROOT}/tests/fakebin.sh; make_fakebin {bindir}"], check=True,
+    )
+    (fake / "squeue.txt").write_text("")
+    (fake / "sacct.txt").write_text("")
+    monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_DIR", str(fake))
+    monkeypatch.setenv("MDWATCH_LEASE_SETTLE", "0")
+    monkeypatch.setenv("MDWATCH_INDEX", str(tmp_path / "idx" / "index.sqlite"))
+    return fake

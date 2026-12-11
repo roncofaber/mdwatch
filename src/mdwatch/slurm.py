@@ -106,8 +106,8 @@ def _cluster_args(cfg: Config) -> list[str]:
 
 def _run(argv: list[str]) -> str | None:
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, check=False)
-    except (FileNotFoundError, PermissionError):
+        p = subprocess.run(argv, capture_output=True, text=True, errors="replace", check=False)
+    except OSError:
         return None
     return p.stdout if p.returncode == 0 else None
 
