@@ -19,3 +19,8 @@ def run(tmp_path):
         )
 
     return _run
+
+
+@pytest.fixture
+def home(tmp_path):
+    return tmp_path / "home"
