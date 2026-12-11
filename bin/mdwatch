@@ -45,7 +45,7 @@
 
 set -euo pipefail
 
-VERSION="0.14.2"
+VERSION="0.15.0"
 
 MDWATCH_STATE_DIR="${MDWATCH_STATE_DIR:-$HOME/.local/state/mdwatch}"
 MDWATCH_CONFIG="${MDWATCH_CONFIG:-$HOME/.config/mdwatch/config.env}"
@@ -1027,6 +1027,15 @@ cmd_remove() {
 
 # "mdwatch events --help" and the like print the usage instead of running the command with --help as an argument
 for a in "${@:2}"; do [[ "$a" == -h || "$a" == --help ]] && { usage; exit 0; }; done
+
+# Last 0.x release: `mdwatch migrate` (1.0) writes this marker so old timers and waits switch over.
+case "${1:-}" in version|remove|-h|--help|help|"") ;; *)
+    if [[ -s "$MDWATCH_STATE_DIR/migrated" ]]; then
+        IFS= read -r new_install < "$MDWATCH_STATE_DIR/migrated" || true
+        if [[ -x "$new_install" ]]; then exec "$new_install" "$@"; fi
+        echo "mdwatch: migrated install not found: $new_install; running 0.x" >&2
+    fi ;;
+esac
 
 case "${1:-}" in
     watch)   shift; cmd_watch "$@" ;;
