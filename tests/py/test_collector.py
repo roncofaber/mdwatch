@@ -42,3 +42,34 @@ def test_lease_held_by_other_host(home, fake_slurm, monkeypatch, capsys, cfg):
     assert run_pass(load_config()) == 0
     assert "lease held by a" in capsys.readouterr().out
     assert (home / "hosts" / "b").read_text().strip().isdigit()
+
+
+def test_state_saved_when_a_pass_fails(home, fake_slurm, cfg, monkeypatch):
+    import pytest
+
+    from mdwatch import collector
+
+    (fake_slurm / "squeue.txt").write_text(RUNNING + "102|RUNNING|sim|n1|5:00|1:00:00|/w|None||(null)\n")
+    with monkeypatch.context() as m:
+        m.setattr(collector, "check_running", lambda ctx, row, js: 1 / 0 if row.jobid == "102" else None)
+        with pytest.raises(ZeroDivisionError):
+            run_pass(cfg)
+    assert "101" in (home / "collector/state.json").read_text()
+    run_pass(cfg)
+    assert sorted(e["jobid"] for e in open_index(load_config()).events()) == ["101", "102"]
+
+
+def test_reseed_restores_spell_flags(home, fake_slurm, cfg):
+    from mdwatch.collector import load_state
+
+    (fake_slurm / "squeue.txt").write_text(RUNNING)
+    run_pass(cfg)
+    from mdwatch.emit import Emitter
+    from mdwatch.journal import Journal
+
+    em = Emitter(cfg, Journal(home, "x"), 1)
+    em.emit("101", "sim", "NEAR_TIMEOUT", 1, {})
+    em.emit("101", "sim", "SLOW", 1, {})
+    (home / "collector/state.json").unlink()
+    js = load_state(home, open_index(cfg)).jobs["101"]
+    assert js.state == "RUNNING" and js.flags == {"near"} and js.slow_at is not None

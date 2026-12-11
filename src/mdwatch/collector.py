@@ -4,7 +4,7 @@ import math
 import os
 import tempfile
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from . import fsutil, lease
@@ -30,6 +30,10 @@ TERMINAL = frozenset(TERMINAL_EVENTS.split())
 PENDING_STATES = frozenset({"PENDING", "CONFIGURING"})
 RUNNING_STATES = frozenset({"RUNNING", "COMPLETING", "SUSPENDED", "STAGE_OUT", "SIGNALING", "RESIZING"})
 PENDING_EVENTS = frozenset({"SUBMITTED", "REQUEUED", "PENDING_TOO_LONG", "DEPENDENCY_NEVER_SATISFIED"})
+SPELL_FLAGS = {
+    "NEAR_TIMEOUT": "near", "STALLED": "stall", "SHORT_OF_TARGET": "short",
+    "PENDING_TOO_LONG": "pend", "DEPENDENCY_NEVER_SATISFIED": "depnever",
+}
 PROBE_RESERVED = frozenset({"timestamp", "cluster", "user", "jobid", "name", "state", "tags"})
 
 
@@ -77,6 +81,13 @@ def _from_json(data: dict) -> CollectorState:
     )
 
 
+def _epoch(ts: str) -> int | None:
+    try:
+        return int(datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp())
+    except ValueError:
+        return None
+
+
 def _seed(index: Index, now: int) -> CollectorState:
     st = CollectorState()
     for jid, state in index.latest_states().items():
@@ -89,9 +100,16 @@ def _seed(index: Index, now: int) -> CollectorState:
         st.jobs[jid] = JobState(state=known, time=now)
     for ev in index.events():
         js = st.jobs.get(str(ev.get("jobid")))
-        if js is not None:
-            s = str(ev.get("state"))
-            js.counts[s] = js.counts.get(s, 0) + 1
+        if js is None:
+            continue
+        s = str(ev.get("state"))
+        js.counts[s] = js.counts.get(s, 0) + 1
+        if s in ("STARTED", "REQUEUED"):
+            js.flags, js.slow_at = set(), None
+        elif s in SPELL_FLAGS:
+            js.flags.add(SPELL_FLAGS[s])
+        elif s == "SLOW":
+            js.slow_at = _epoch(str(ev.get("timestamp", "")))
     return st
 
 
@@ -197,6 +215,8 @@ def _announce(ctx: Ctx, jobid: str, js: JobState, name: str, state: str, fields:
     n = js.counts.get(state, 0) + 1
     ctx.emit.emit(jobid, name, state, n, fields)
     js.counts[state] = n
+    js.state = {"SUBMITTED": "PENDING", "REQUEUED": "PENDING", "STARTED": "RUNNING"}.get(state, state)
+    js.time = ctx.now
 
 
 def _iec(n: int) -> str:
@@ -350,13 +370,15 @@ def run_pass(cfg: Config) -> int:
         st = load_state(cfg.home, index)
         emit = Emitter(cfg, Journal(cfg.home, host), held.epoch)
         ctx = Ctx(cfg, st, emit, now)
-        _check_hosts(cfg, st, emit, now)
-        seen: set[str] = set()
-        _handle_queue(ctx, seen)
-        _finish_jobs(ctx, _gone_jobs(cfg, st, seen, now), seen)
-        emit.flush()
-        _prune(cfg, st, now)
-        save_state(cfg.home, st)
+        try:
+            _check_hosts(cfg, st, emit, now)
+            seen: set[str] = set()
+            _handle_queue(ctx, seen)
+            _finish_jobs(ctx, _gone_jobs(cfg, st, seen, now), seen)
+            _prune(cfg, st, now)
+        finally:
+            emit.flush()
+            save_state(cfg.home, st)
         return 0
     finally:
         if lock_fd is not None:
