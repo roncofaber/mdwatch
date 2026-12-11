@@ -20,9 +20,9 @@ mdwatch status
 |---|---|
 | `mdwatch events [N]` | last N events, one line each |
 | `mdwatch show JOBID [LINES]` | the job's latest event, workdir, and the tail of its stdout/stderr |
-| `mdwatch wait JOBID... [--dir DIR]... [--timeout S] [--any\|--fail-fast] [--on EVENT,...]` | block until the jobs end; exit 0 if all finished, 1 otherwise, 124 on timeout. `--any` returns when the first job ends, `--fail-fast` when one ends other than FINISHED; the jobs still running are listed on stderr. `--dir DIR` adds your queued jobs whose workdir is DIR or below it, including jobs submitted while waiting. `--on SLOW,STALLED,PENDING_TOO_LONG` returns 3 when a watched job raises one of these events after the wait started |
+| `mdwatch wait JOBID... [--dir DIR]... [--timeout S] [--any\|--fail-fast] [--on EVENT,...]` | block until the jobs end; exit 0 if all finished, 1 otherwise, 124 on timeout. `--any` returns when the first job ends, `--fail-fast` when one ends other than FINISHED; the jobs still running are listed on stderr. `--dir DIR` adds your queued jobs whose workdir is DIR or below it, including jobs submitted while waiting. `--on SLOW,STALLED,PENDING_TOO_LONG` returns 3 when a watched job raises one of these events after the wait started. A wait hands its unreported jobs to a newer installed version: it runs `"$MDWATCH_SELF" version` (default: the script itself) after each sleep and re-execs when the version differs |
 | `mdwatch cancel JOBID... -m WHY` | record why, then `scancel`: the `CANCELLED` event carries `cancel_reason`, and `wait` reports `CANCELLED_EXPECTED`, which `--fail-fast` and the exit code do not count as a failure |
-| `mdwatch status` | configuration and scheduler state |
+| `mdwatch status [--json]` | configuration and scheduler state; `--json` prints one object with `version`, `user`, `clusters`, `home`, `hooks_active`, `scheduler`, `hosts` (`host`, `age_min`), `warnings` (last 5) and `known_jobs` |
 | `mdwatch watch` | one poll pass (the scheduler runs this) |
 | `mdwatch install` / `remove` | schedule or unschedule the watcher |
 

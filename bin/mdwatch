@@ -16,6 +16,7 @@
 #                                       or below it, including jobs submitted while waiting;
 #                                       --on EVENT,... returns 3 when a job raises one of these events
 #                                       (e.g. SLOW,STALLED,PENDING_TOO_LONG) after the wait started
+#   mdwatch status [--json]             configuration and scheduler state; --json prints one JSON object
 #   mdwatch cancel JOBID... -m WHY      record why, then scancel: the CANCELLED event carries the reason and
 #                                       wait reports CANCELLED_EXPECTED, which does not count as a failure
 #   mdwatch status                      show watcher configuration
@@ -44,7 +45,7 @@
 
 set -euo pipefail
 
-VERSION="0.14.1"
+VERSION="0.14.2"
 
 MDWATCH_STATE_DIR="${MDWATCH_STATE_DIR:-$HOME/.local/state/mdwatch}"
 MDWATCH_CONFIG="${MDWATCH_CONFIG:-$HOME/.config/mdwatch/config.env}"
@@ -236,7 +237,7 @@ flush_notify() {
 # older than MDWATCH_HOST_STALE minutes (login node down, rebooted, or its timer lost) is reported once
 heartbeat() {
     mkdir -p "$MDWATCH_STATE_DIR/hosts"
-    touch "$MDWATCH_STATE_DIR/hosts/$MDWATCH_HOSTNAME"
+    touch -d "@$NOW" "$MDWATCH_STATE_DIR/hosts/$MDWATCH_HOSTNAME"
 }
 
 check_hosts() {
@@ -616,9 +617,9 @@ cmd_watch() {
     load_config
     mkdir -p "$MDWATCH_STATE_DIR/events"
     exec 9>"$MDWATCH_STATE_DIR/watch.lock"
+    NOW=${MDWATCH_NOW:-$(date +%s)}
     heartbeat
     flock -n 9 || { echo "another watch is running"; exit 0; }
-    NOW=$(date +%s)
     check_hosts
     load_known
 
@@ -805,7 +806,7 @@ cmd_cancel() {
 
 cmd_wait() {
     local ids=() dirs=() timeout=0 stop_on="" on="" t0="" st f rc=0 self
-    self=$(readlink -f "$0")
+    self=${MDWATCH_SELF:-$(readlink -f "$0")}
     while (( $# )); do
         case "$1" in
             --timeout) timeout="$2"; shift 2 ;;
@@ -852,8 +853,9 @@ cmd_wait() {
         (( timeout > 0 && SECONDS - start >= timeout )) && { echo "timeout after ${timeout}s" >&2; return 124; }
         sleep "${MDWATCH_WAIT_INTERVAL:-20}"
         # a wait can outlive an upgrade: hand the jobs not yet reported to the installed version
-        if [[ "$(sed -n 's/^VERSION="\(.*\)"$/\1/p' "$self" 2>/dev/null | head -n 1)" =~ ^[0-9.]+$ && \
-              "$(sed -n 's/^VERSION="\(.*\)"$/\1/p' "$self" | head -n 1)" != "$VERSION" ]]; then
+        local newv
+        newv=$("$self" version 2>/dev/null || true)
+        if [[ "$newv" =~ ^mdwatch\ [0-9] && "$newv" != "mdwatch $VERSION" ]]; then
             local left=() d opts=()
             for id in "${ids[@]}"; do [[ -n "${done_state[$id]:-}" ]] || left+=("$id"); done
             for d in ${dirs[@]+"${dirs[@]}"}; do opts+=(--dir "$d"); done
@@ -865,8 +867,32 @@ cmd_wait() {
         fi
     done
 }
+status_json() {
+    local mech hosts="" f now warns=""
+    mech=$(active_mechanism)
+    now=$(date +%s)
+    if [[ -d "$MDWATCH_STATE_DIR/hosts" ]]; then
+        for f in "$MDWATCH_STATE_DIR"/hosts/*; do
+            [[ -f $f && $f != *.alerted ]] && hosts+="${f##*/} $(( (now - $(stat -c %Y "$f")) / 60 ))"$'\n'
+        done
+    fi
+    [[ -s "$MDWATCH_STATE_DIR/warnings.log" ]] && warns=$(tail -n 5 "$MDWATCH_STATE_DIR/warnings.log")
+    NOW=$now
+    load_known
+    J_VERSION=$VERSION J_USER=$MDWATCH_USER J_CLUSTERS=${MDWATCH_CLUSTERS:-local} J_HOME=$MDWATCH_STATE_DIR \
+    J_HOOKS=$(find "$MDWATCH_HOOKS_DIR" -maxdepth 1 -type f -executable 2>/dev/null | wc -l) \
+    J_SCHED=$mech J_HOSTS=$hosts J_WARN=$warns J_KNOWN=${#K_STATE[@]} python3 -c '
+import json, os
+e = os.environ
+hosts = [{"host": l.split()[0], "age_min": int(l.split()[1])} for l in e["J_HOSTS"].splitlines() if l.strip()]
+print(json.dumps({"version": e["J_VERSION"], "user": e["J_USER"], "clusters": e["J_CLUSTERS"], "home": e["J_HOME"],
+                  "hooks_active": int(e["J_HOOKS"]), "scheduler": e["J_SCHED"], "hosts": hosts,
+                  "warnings": e["J_WARN"].splitlines(), "known_jobs": int(e["J_KNOWN"])}))'
+}
+
 cmd_status() {
     load_config
+    [[ "${1:-}" == --json ]] && { status_json; return; }
     echo "mdwatch $VERSION"
     echo "  user:        $MDWATCH_USER"
     echo "  clusters:    ${MDWATCH_CLUSTERS:-local}"
