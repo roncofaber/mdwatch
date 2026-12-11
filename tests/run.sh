@@ -10,7 +10,7 @@ setup() {
     T=$(mktemp -d)
     export FAKE_DIR="$T/fake" MDWATCH_STATE_DIR="$T/state" MDWATCH_CONFIG="$T/config.env"
     export MDWATCH_HOOKS_DIR="$T/hooks" HOME="$T/home" MDWATCH_USER=tester
-    export MDWATCH_HOME="$T/state" MDWATCH_LEASE_SETTLE=0
+    export MDWATCH_HOME="$T/state" MDWATCH_LEASE_SETTLE=0 MDWATCH_INDEX="$T/index.sqlite"
     unset MDWATCH_NOW MDWATCH_SELF
     mkdir -p "$FAKE_DIR/out" "$MDWATCH_HOOKS_DIR" "$HOME"
     make_fakebin "$T/bin"

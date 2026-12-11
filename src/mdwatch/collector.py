@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from . import fsutil, lease
-from .checks import Ctx, check_pending, check_running
+from .checks import Ctx, _announce, check_pending, check_running
 from .config import TERMINAL_EVENTS, Config
 from .emit import Emitter
 from .index import Index, open_index
@@ -211,14 +211,6 @@ def _check_hosts(cfg: Config, st: CollectorState, emit: Emitter, now: int) -> No
             emit.notify_host("HOST_BACK", f"mdwatch is running again on {h}")
 
 
-def _announce(ctx: Ctx, jobid: str, js: JobState, name: str, state: str, fields: dict[str, str]) -> None:
-    n = js.counts.get(state, 0) + 1
-    ctx.emit.emit(jobid, name, state, n, fields)
-    js.counts[state] = n
-    js.state = {"SUBMITTED": "PENDING", "REQUEUED": "PENDING", "STARTED": "RUNNING"}.get(state, state)
-    js.time = ctx.now
-
-
 def _iec(n: int) -> str:
     if n < 1024:
         return str(n)
@@ -377,8 +369,10 @@ def run_pass(cfg: Config) -> int:
             _finish_jobs(ctx, _gone_jobs(cfg, st, seen, now), seen)
             _prune(cfg, st, now)
         finally:
-            emit.flush()
-            save_state(cfg.home, st)
+            try:
+                emit.flush()
+            finally:
+                save_state(cfg.home, st)
         return 0
     finally:
         if lock_fd is not None:
