@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 TERMINAL_EVENTS = (
-    "FINISHED FAILED TIMEOUT CANCELLED OUT_OF_MEMORY NODE_FAIL PREEMPTED BOOT_FAIL DEADLINE"
+    "FINISHED FAILED TIMEOUT CANCELLED OUT_OF_MEMORY OUT_OF_TIME NODE_FAIL PREEMPTED BOOT_FAIL DEADLINE"
 )
 
 SETTINGS: dict[str, tuple[type, object]] = {
@@ -120,6 +120,17 @@ def _read_toml(path: Path) -> dict[str, object]:
         raise ConfigError(path, e.strerror or str(e)) from None
 
 
+def _scalars(data: dict[str, object], path: Path) -> dict[str, object]:
+    out = {}
+    for key, value in data.items():
+        if isinstance(value, dict):
+            continue
+        if key not in SETTINGS:
+            raise ConfigError(path, f"unknown setting: {key}")
+        out[key] = value
+    return out
+
+
 def load_config(environ: Mapping[str, str] = os.environ) -> Config:
     user_home = Path(environ.get("HOME") or Path.home())
     home = Path(environ.get("MDWATCH_HOME") or user_home / ".mdwatch")
@@ -129,7 +140,7 @@ def load_config(environ: Mapping[str, str] = os.environ) -> Config:
     layers: list[tuple[str, object, dict[str, object]]] = []
     if toml_path.exists():
         data = _read_toml(toml_path)
-        layers.append(("config.toml", toml_path, {k: v for k, v in data.items() if k in SETTINGS}))
+        layers.append(("config.toml", toml_path, _scalars(data, toml_path)))
     read_env = "MDWATCH_CONFIG" in environ or not toml_path.exists()
     if read_env and env_path.is_file():
         layers.append(("config.env", env_path, _read_env_file(env_path)))
