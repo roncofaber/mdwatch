@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Runs the Python port of mdwatch from this checkout.
+set -euo pipefail
+
+export MDWATCH_SELF="${MDWATCH_SELF:-$(readlink -f "$0")}"
+root="$(dirname "$(dirname "$MDWATCH_SELF")")"
+
+py=""
+for cand in "${MDWATCH_PYTHON:-}" "$root/.venv/bin/python" python3.12 python3.13 python3; do
+    [[ -n "$cand" ]] || continue
+    if command -v "$cand" >/dev/null 2>&1; then
+        py="$cand"
+        break
+    fi
+done
+[[ -n "$py" ]] || { echo "mdwatch: no python found" >&2; exit 2; }
+
+PYTHONPATH="$root/src" exec "$py" -s -m mdwatch "$@"

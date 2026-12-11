@@ -1,0 +1,82 @@
+import argparse
+import sys
+
+from mdwatch import __version__
+
+USAGE = """\
+mdwatch - SLURM job event watcher with a local hook system.
+
+Watches all of a user's SLURM jobs, diffs the queue against the last known
+state, and on every transition writes an event JSON file, runs the hooks in
+hooks.d with the event on stdin, and optionally pushes a notification via ntfy.
+
+Usage:
+  mdwatch watch                       one poll pass (cron or the systemd timer runs this)
+  mdwatch events [N]                  show the last N events
+  mdwatch show JOBID [LINES]          event JSON, workdir and tails of the job's stdout/stderr
+  mdwatch wait JOBID... [--timeout S] block until the jobs end; exit 0 if all FINISHED,
+                                      1 if any ended otherwise, 124 on timeout; --any returns when the
+                                      first job ends, --fail-fast when one ends other than FINISHED;
+                                      --dir DIR (repeatable) adds your queued jobs whose workdir is DIR
+                                      or below it, including jobs submitted while waiting;
+                                      --on EVENT,... returns 3 when a job raises one of these events
+                                      (e.g. SLOW,STALLED,PENDING_TOO_LONG) after the wait started
+  mdwatch status [--json]             configuration and scheduler state; --json prints one JSON object
+  mdwatch cancel JOBID... -m WHY      record why, then scancel: the CANCELLED event carries the reason and
+                                      wait reports CANCELLED_EXPECTED, which does not count as a failure
+  mdwatch status                      show watcher configuration
+  mdwatch install                     create dirs, config, hooks, cron or systemd timer
+  mdwatch daemon                      foreground poll loop (last-resort scheduler)
+  mdwatch remove                      remove cron/timer (state is kept)
+  mdwatch version
+
+Events: SUBMITTED STARTED REQUEUED PENDING_TOO_LONG DEPENDENCY_NEVER_SATISFIED NEAR_TIMEOUT STALLED SLOW
+SHORT_OF_TARGET,
+then one terminal state:
+FINISHED FAILED TIMEOUT CANCELLED OUT_OF_MEMORY NODE_FAIL PREEMPTED BOOT_FAIL DEADLINE.
+
+Per-job options go in the job comment: sbatch --comment=mdwatch:stall=30,notify=high
+  off           ignore the job entirely         notify=off|high  ntfy policy
+  stall=MIN     STALLED when no output for MIN  watch=PATH       extra path to check for activity
+  walltime_warn=PCT|off  NEAR_TIMEOUT threshold for this job
+  pend_warn=DUR|PCT%[:MIN[:MAX]]|off  PENDING_TOO_LONG after DUR (N hours, Nh or Nm) or PCT % of the
+                         time limit pending, not counting Dependency/BeginTime waits
+  rate=STEPS_PER_S       SLOW (repeated every MDWATCH_SLOW_REPEAT hours while it lasts) when the job's
+                         probe reports progress more than MDWATCH_RATE_DROP % slower
+  target[=STEP]          SHORT_OF_TARGET when the run is projected to stop before its target step
+  probe=NAME             progress probe for rate= and the terminal event (default lammps); see probes/
+  lammps                 same as probe=lammps: LAMMPS load-imbalance figures in the terminal event
+  any other key=value is passed to hooks in the "tags" field (e.g. agent=off)
+"""
+
+
+def cmd_version(cfg, args: argparse.Namespace) -> int:
+    print(f"mdwatch {__version__}")
+    return 0
+
+
+def cmd_help(cfg, args: argparse.Namespace) -> int:
+    sys.stdout.write(USAGE)
+    return 0
+
+
+COMMANDS = {
+    "version": cmd_version,
+    "help": cmd_help,
+}
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv:
+        sys.stdout.write(USAGE)
+        return 0
+    name, rest = argv[0], argv[1:]
+    if name in ("-h", "--help") or any(a in ("-h", "--help") for a in rest):
+        sys.stdout.write(USAGE)
+        return 0
+    command = COMMANDS.get(name)
+    if command is None:
+        sys.stderr.write(f"unknown command: {name}\n{USAGE}")
+        return 1
+    return command(None, argparse.Namespace(args=rest))

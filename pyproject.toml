@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mdwatch"
+dynamic = ["version"]
+description = "SLURM job event watcher with a local hook system"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff"]
+
+[project.scripts]
+mdwatch = "mdwatch.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "mdwatch.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/py"]
+
+[tool.ruff]
+target-version = "py312"
