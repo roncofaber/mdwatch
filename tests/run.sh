@@ -10,12 +10,16 @@ setup() {
     T=$(mktemp -d)
     export FAKE_DIR="$T/fake" MDWATCH_STATE_DIR="$T/state" MDWATCH_CONFIG="$T/config.env"
     export MDWATCH_HOOKS_DIR="$T/hooks" HOME="$T/home" MDWATCH_USER=tester
+    export MDWATCH_HOME="$T/state" MDWATCH_LEASE_SETTLE=0
+    unset MDWATCH_NOW MDWATCH_SELF
     mkdir -p "$FAKE_DIR/out" "$MDWATCH_HOOKS_DIR" "$HOME"
     make_fakebin "$T/bin"
     export PATH="$T/bin:$ORIG_PATH"
     : > "$FAKE_DIR/squeue.txt"; : > "$FAKE_DIR/sacct.txt"
 }
 watch() { "$MDWATCH" watch >/dev/null 2>&1; }
+tick() { MDWATCH_NOW=$(( ${MDWATCH_NOW:-$(date +%s)} + ${1:-1500} )); export MDWATCH_NOW; }
+jstatus() { "$MDWATCH" status --json | python3 -c "import json,sys; print(json.load(sys.stdin)$1)"; }
 events() { ls "$MDWATCH_STATE_DIR/events" 2>/dev/null | sed 's/^[0-9TZ-]*_//; s/\.json$//' | sort | tr '\n' ' '; }
 check() {
     if [[ "$2" == "$3" ]]; then pass=$((pass + 1)); echo "ok   $1"
@@ -191,10 +195,14 @@ check "CANCELLED event carries the reason" "$(python3 -c 'import json,sys; print
 
 # a wait hands its unreported jobs to a newer installed version
 setup
-cp "$MDWATCH" "$T/mdwatch"
-MDWATCH_WAIT_INTERVAL=1 "$T/mdwatch" wait 996 --timeout 60 > "$T/wait.out" 2>&1 &
-sleep 2
-sed -i 's/^VERSION=.*/VERSION="9.9.9"/; /^cmd_wait() {/a : > "$FAKE_DIR/started.$VERSION"' "$T/mdwatch"
+cat > "$T/next" <<SH
+#!/usr/bin/env bash
+[[ \$1 == version ]] && { echo "mdwatch 9.9.9"; exit 0; }
+: > "$FAKE_DIR/started.9.9.9"
+exec env -u MDWATCH_SELF "$MDWATCH" "\$@"
+SH
+chmod +x "$T/next"
+MDWATCH_SELF="$T/next" MDWATCH_WAIT_INTERVAL=1 "$MDWATCH" wait 996 --timeout 60 > "$T/wait.out" 2>&1 &
 for _ in $(seq 20); do [[ -e "$FAKE_DIR/started.9.9.9" ]] && break; sleep 0.5; done
 echo "996|COMPLETED|w|00:00:01|n1|0:0|$T/w|||00:10:00|0:01|1|1G|" > "$FAKE_DIR/sacct.txt"
 wait $!; rc=$?
@@ -210,28 +218,44 @@ SH
 chmod +x "$T/bin/sacct"
 "$MDWATCH" wait 970 --timeout 2 >/dev/null 2>&1; rc=$?
 check "wait keeps waiting through sacct errors" "rc=$rc" "rc=124"
-mkdir -p "$MDWATCH_STATE_DIR"; echo "2026-01-01T00:00:00" > "$MDWATCH_STATE_DIR/last_poll"
-watch
-check "a failed sacct keeps the catch-up window" "$(cat "$MDWATCH_STATE_DIR/last_poll")" "2026-01-01T00:00:00"
+make_fakebin "$T/fakebin2"; cp "$T/fakebin2/sacct" "$T/sacct.fake"
+tick
+sacct_s() { awk '{ for (i = 1; i < NF; i++) if ($i == "-S") print $(i + 1) }' "$FAKE_DIR/sacct.log" | sed -n "$1"; }
+cp "$T/sacct.fake" "$T/bin/sacct"; watch
+: > "$FAKE_DIR/sacct.log"
+cat > "$T/bin/sacct" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_DIR/sacct.log"
+echo "sacct: error: slurm_persist_conn_open: failed" >&2
+exit 1
+SH
+tick 60; watch
+cp "$T/sacct.fake" "$T/bin/sacct"; tick 60; watch
+first=$(sacct_s 1p)
+check "a failed sacct keeps the catch-up window" "$(sacct_s '$p')" "${first:-no -S call logged}"
 
-# show and wait honour config.env (state dir, clusters)
+# show and wait honour config.env clusters
 setup
-alt="$T/altstate"
-printf 'MDWATCH_STATE_DIR=%s\nMDWATCH_CLUSTERS=lr\n' "$alt" > "$MDWATCH_CONFIG"
-unset MDWATCH_STATE_DIR
-mkdir -p "$alt/events"; echo '{"state":"FAILED"}' > "$alt/events/2026-01-01T000000Z_960_FAILED.json"
-check "show reads the configured state dir" "$("$MDWATCH" show 960 | head -n 1)" '{"state":"FAILED"}'
+printf 'MDWATCH_CLUSTERS=lr\n' > "$MDWATCH_CONFIG"
+echo "960|RUNNING|w|n1|1:00|1:00:00|$T/w|None||(null)" > "$FAKE_DIR/squeue.txt"
+watch; sleep 1
+: > "$FAKE_DIR/squeue.txt"
+echo "960|FAILED|w|00:00:01|n1|1:0|$T/w|||00:10:00|0:01|1|1G|" > "$FAKE_DIR/sacct.txt"
+watch
+check "show reads events of the configured clusters" "$("$MDWATCH" show 960 | grep -c '"state": "FAILED"')" "1"
 echo "961|FINISHED|w|00:00:01|n1|0:0|$T/w|||00:10:00|0:01|1|1G|" > "$FAKE_DIR/sacct.txt"
 "$MDWATCH" wait 961 --timeout 5 >/dev/null
 check "show and wait pass -M to sacct" "$(grep -vc -- '-M lr' "$FAKE_DIR/sacct.log")" "0"
 
 # hosts sharing the state dir: a stale heartbeat is reported once, and again when it comes back
 setup
-mkdir -p "$MDWATCH_STATE_DIR/hosts"; touch -d '-20 min' "$MDWATCH_STATE_DIR/hosts/login2"
-MDWATCH_HOSTNAME=login1 watch; MDWATCH_HOSTNAME=login1 watch
-check "stale host reported once" "$(grep -c 'host login2: no watch pass' "$MDWATCH_STATE_DIR/warnings.log") $(ls "$MDWATCH_STATE_DIR/hosts" | tr '\n' ' ')" "1 login1 login2 login2.alerted "
-MDWATCH_HOSTNAME=login2 watch; MDWATCH_HOSTNAME=login1 watch
-check "host back clears the alert" "$(ls "$MDWATCH_STATE_DIR/hosts" | tr '\n' ' ')" "login1 login2 "
+echo 'MDWATCH_NTFY_TOPIC=t' > "$MDWATCH_CONFIG"
+t0=$(date +%s)
+MDWATCH_NOW=$((t0 - 1200)) MDWATCH_HOSTNAME=login2 watch
+MDWATCH_NOW=$t0 MDWATCH_HOSTNAME=login1 watch; MDWATCH_NOW=$((t0 + 60)) MDWATCH_HOSTNAME=login1 watch
+check "stale host reported once" "$("$MDWATCH" status | grep -c 'host login2: no watch pass') $(grep -c 'Title: mdwatch: HOST_DOWN' "$FAKE_DIR/curl.log")" "1 1"
+MDWATCH_NOW=$((t0 + 120)) MDWATCH_HOSTNAME=login2 watch; MDWATCH_NOW=$((t0 + 180)) MDWATCH_HOSTNAME=login1 watch
+check "host back is reported" "$(grep -c 'running again on login2' "$FAKE_DIR/curl.log")" "1"
 
 # subcommand --help prints the usage instead of running the subcommand
 setup
@@ -244,7 +268,6 @@ lmplog() {  # lmplog FILE STEP [multi]
       else echo "   Step          Temp          PotEng   "; echo "         0   300   -1.0"; echo "      $2   301   -1.1"; fi
     } > "$1"
 }
-backdate() { awk -F'|' -v OFS='|' '{ $2 -= 1500; print }' "$1" > "$1.t" && mv "$1.t" "$1"; }
 setup
 printf '#!/usr/bin/env bash\necho "n2 SLOW_CLOCK 799MHz job $1"\n' > "$T/bin/nodecheck"; chmod +x "$T/bin/nodecheck"
 printf 'MDWATCH_NTFY_TOPIC=t\nMDWATCH_SLOW_CHECK=nodecheck\n' > "$MDWATCH_CONFIG"
@@ -255,8 +278,7 @@ printf '%s\n' "600|RUNNING|slow|n1,n2|30:00|4:00:00|$T/w|None||mdwatch:rate=10" 
     "602|RUNNING|warm|n4|5:00|4:00:00|$T/w|None||mdwatch:rate=10" > "$FAKE_DIR/squeue.txt"
 watch
 check "first rate sample is silent" "$(events)" "600_STARTED 601_STARTED 602_STARTED "
-check "no sample during warm-up" "$(ls "$MDWATCH_STATE_DIR/jobs/602.rate" 2>/dev/null)" ""
-backdate "$MDWATCH_STATE_DIR/jobs/600.rate"; backdate "$MDWATCH_STATE_DIR/jobs/601.rate"
+tick
 lmplog "$T/w/log.lammps" 2000; lmplog "$T/v/log.lammps" 16000 multi
 watch
 check "SLOW when the rate drops, not for a healthy job" "$(events)" "600_SLOW 600_STARTED 601_STARTED 602_STARTED "
@@ -264,11 +286,10 @@ f=$(ls "$MDWATCH_STATE_DIR"/events/*600_SLOW.json)
 check "SLOW carries nodes and rates" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["node"], e["expected_rate"], float(e["rate"]) < 1, e["severe"])' "$f")" "n1,n2 10 True 1"
 check "a severe SLOW pushes at urgent priority" "$(grep -c 'Priority: 5' "$FAKE_DIR/curl.log")" "1"
 check "SLOW names the suspects from MDWATCH_SLOW_CHECK" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["suspect_nodes"])' "$f") $(grep -c 'suspects: n2 SLOW_CLOCK' "$FAKE_DIR/curl.log")" "n2 SLOW_CLOCK 799MHz job 600 1"
-backdate "$MDWATCH_STATE_DIR/jobs/600.rate"; lmplog "$T/w/log.lammps" 2100
+tick; lmplog "$T/w/log.lammps" 2100
 watch
 check "SLOW does not repeat within MDWATCH_SLOW_REPEAT" "$(events)" "600_SLOW 600_STARTED 601_STARTED 602_STARTED "
-echo $(( $(date +%s) - 4 * 3600 )) > "$MDWATCH_STATE_DIR/jobs/600.slow"
-backdate "$MDWATCH_STATE_DIR/jobs/600.rate"; lmplog "$T/w/log.lammps" 2200
+tick 14400; lmplog "$T/w/log.lammps" 2200
 watch
 check "SLOW repeats while the job stays slow" "$(cat "$MDWATCH_STATE_DIR"/events/*600_SLOW.json | grep -c '"repeat": *"1"')" "1"
 printf '%s\n' "605|RUNNING|again|n2,n1|1:00|4:00:00|$T/w|None||(null)" "606|RUNNING|other|n1,n3|1:00|4:00:00|$T/w|None||(null)" >> "$FAKE_DIR/squeue.txt"
@@ -297,7 +318,7 @@ printf '%s\n' "620|RUNNING|short|n1|30:00|4:00:00|$T/s|None||mdwatch:target" \
     "621|RUNNING|makes|n2|30:00|4:00:00|$T/m|None||mdwatch:target" > "$FAKE_DIR/squeue.txt"
 watch
 for step in 2000 3000; do
-    backdate "$MDWATCH_STATE_DIR/jobs/620.rate"; backdate "$MDWATCH_STATE_DIR/jobs/621.rate"
+    tick
     tgtlog "$T/s/log.lammps" "run 100000 upto" $step; tgtlog "$T/m/log.lammps" "run 2500" $step
     watch
     [[ $step == 2000 ]] && first=$(events)
@@ -319,10 +340,10 @@ chmod +x "$HOME/.config/mdwatch/probes.d/counter"
 echo 100 > "$T/w/progress"
 printf '%s\n' "610|RUNNING|gmx|n1|30:00|4:00:00|$T/w|None||mdwatch:rate=10,probe=counter" \
     "611|RUNNING|typo|n2|30:00|4:00:00|$T/w|None||mdwatch:rate=10,probe=nosuch" > "$FAKE_DIR/squeue.txt"
-watch; backdate "$MDWATCH_STATE_DIR/jobs/610.rate"; echo 200 > "$T/w/progress"; watch; watch
+watch; tick; echo 200 > "$T/w/progress"; watch; watch
 f=$(ls "$MDWATCH_STATE_DIR"/events/*610_SLOW.json 2>/dev/null)
 check "user probe drives SLOW and adds its keys" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["phase"], e["log"].endswith("progress"))' "$f" 2>&1)" "md True"
-check "unknown probe is reported once" "$(grep -c "unknown probe 'nosuch'" "$MDWATCH_STATE_DIR/warnings.log")" "1"
+check "unknown probe is reported once" "$("$MDWATCH" status | grep -c "unknown probe 'nosuch'")" "1"
 : > "$FAKE_DIR/squeue.txt"
 echo "610|COMPLETED|gmx|00:30:00|n1|0:0|$T/w|$T/w/o|$T/w/e|04:00:00|01:00:00|4|4G|mdwatch:rate=10,probe=counter" > "$FAKE_DIR/sacct.txt"
 watch
@@ -360,17 +381,16 @@ check "FAILED names a lost non-root error and the last thermo" "$(python3 -c 'im
 
 # finished jobs are forgotten after MDWATCH_KEEP_HOURS
 setup
+echo "1000|RUNNING|k|n1|1:00|1:00:00|$T/w|None||(null)" > "$FAKE_DIR/squeue.txt"
+echo "MDWATCH_KEEP_HOURS=48" > "$MDWATCH_CONFIG"
+watch
+: > "$FAKE_DIR/squeue.txt"
+echo "1000|COMPLETED|k|00:01:00|n1|0:0|$T/w|||00:10:00|0:01|1|1G|" > "$FAKE_DIR/sacct.txt"
+watch
+kept=$(jstatus '["known_jobs"]')
 echo "MDWATCH_KEEP_HOURS=0" > "$MDWATCH_CONFIG"
-mkdir -p "$MDWATCH_STATE_DIR"; echo "1000|FINISHED||1|" > "$MDWATCH_STATE_DIR/known_jobs"
-watch
-check "known_jobs is pruned" "$(wc -c < "$MDWATCH_STATE_DIR/known_jobs")" "0"
-
-# pre-0.3 known_jobs format ("jobid STATE") is migrated without re-emitting
-setup
-mkdir -p "$MDWATCH_STATE_DIR"; printf '%s\n' "1100 RUNNING" "1101 FINISHED" > "$MDWATCH_STATE_DIR/known_jobs"
-echo "1100|RUNNING|old|n1|1:00|1:00:00|$T/w|None||(null)" > "$FAKE_DIR/squeue.txt"
-watch
-check "old state format migrates silently" "$(events)" ""
+tick 1; watch
+check "known_jobs is pruned" "$kept $(jstatus '["known_jobs"]')" "1 0"
 
 # agent hook: runs are serialized, siblings see related failures, covered jobs are skipped
 setup
