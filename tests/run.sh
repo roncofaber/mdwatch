@@ -85,6 +85,15 @@ echo "421|PENDING|seg2||0:00|3-00:00:00|$T/w|Priority|$old|mdwatch:pend_warn=2" 
 watch
 check "pending clock starts when the dependency clears" "$(events)" "420_PENDING_TOO_LONG 420_SUBMITTED 421_SUBMITTED "
 
+# a Priority wait behind your own higher-priority jobs in the same partition names them
+setup
+old=$(date -d '-3 hours' +%FT%T)
+echo "425|PENDING|eq||0:00|3-00:00:00|$T/w|Priority|$old|mdwatch:pend_warn=1h" > "$FAKE_DIR/squeue.txt"
+printf '%s\n' "425|dirac1|14017|Priority" "426|dirac1|14066|Priority" "427|etna|14100|Priority" "428|dirac1|14200|Dependency" > "$FAKE_DIR/squeue_prio.txt"
+watch
+f=$(ls "$MDWATCH_STATE_DIR"/events/*425_PENDING_TOO_LONG.json)
+check "pending event names own jobs ahead in the partition" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ahead_own"])' "$f")" "426"
+
 # pend_warn units, percent of the limit with clamps, config default, off, invalid values, never-satisfied deps
 setup
 old=$(date -d '-3 hours' +%FT%T)
