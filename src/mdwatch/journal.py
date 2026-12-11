@@ -69,9 +69,9 @@ def read_from(path: Path, offset: int) -> tuple[list[dict], int]:
         try:
             rec = json.loads(raw)
             if not isinstance(rec, dict):
-                raise ValueError("not an object")
+                raise TypeError("not an object")
             records.append(rec)
-        except ValueError:
+        except (ValueError, TypeError):
             key = (str(path), pos)
             if key not in _reported:
                 _reported.add(key)
