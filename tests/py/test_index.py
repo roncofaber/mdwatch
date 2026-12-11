@@ -121,3 +121,50 @@ def test_foreign_owner_dir_refused(home, cfg, monkeypatch, capsys):
     idx = open_index(cfg)
     assert len(idx.events()) == 1
     assert "mdwatch: index" in capsys.readouterr().err
+
+
+def test_locked_db_not_deleted(home, cfg, monkeypatch, capsys):
+    ev(Journal(home, "a"), "1", "STARTED")
+    open_index(cfg).db.close()
+    monkeypatch.setattr(index_mod, "BUSY_MS", 50)
+    other = sqlite3.connect(cfg.index_path, isolation_level=None)
+    other.execute("begin exclusive")
+    idx = open_index(cfg)
+    other.close()
+    assert cfg.index_path.exists()
+    assert len(idx.events()) == 1
+    assert "mdwatch: index" in capsys.readouterr().err
+    assert len(open_index(cfg).events()) == 1
+
+
+def test_corrupt_during_refresh_rebuilt(home, cfg, monkeypatch):
+    ev(Journal(home, "a"), "1", "STARTED")
+    real = Index.refresh
+    calls = []
+
+    def flaky(self, h):
+        calls.append(1)
+        if len(calls) == 1:
+            raise sqlite3.DatabaseError("database disk image is malformed")
+        return real(self, h)
+
+    monkeypatch.setattr(Index, "refresh", flaky)
+    monkeypatch.setattr(index_mod, "_corrupt", lambda e: "malformed" in str(e))
+    assert len(open_index(cfg).events()) == 1
+    assert len(calls) == 2
+
+
+def test_open_dir_and_symlink_dir_fall_back(home, cfg, tmp_path, capsys):
+    ev(Journal(home, "a"), "1", "STARTED")
+    d = cfg.index_path.parent
+    d.mkdir()
+    d.chmod(0o755)
+    assert len(open_index(cfg).events()) == 1
+    assert not cfg.index_path.exists()
+    real = tmp_path / "real"
+    real.mkdir(mode=0o700)
+    link = Config(home, cfg.hooks_dir, [], tmp_path / "link" / "index.sqlite", {}, {})
+    (tmp_path / "link").symlink_to(real)
+    index_mod._warned = False
+    assert len(open_index(link).events()) == 1
+    assert not (real / "index.sqlite").exists()

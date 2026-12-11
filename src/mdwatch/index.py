@@ -9,7 +9,12 @@ from .config import Config
 from .journal import RESERVED, journal_files, read_from
 
 SCHEMA_VERSION = 1
+BUSY_MS = 5000
 _warned = False
+
+
+class SchemaMismatch(sqlite3.DatabaseError):
+    pass
 
 _SCHEMA = """
 create table if not exists meta(key text primary key, value text);
@@ -27,21 +32,23 @@ def _strip(body: str) -> dict:
 class Index:
     def __init__(self, db: sqlite3.Connection):
         self.db = db
-        self.db.execute("pragma busy_timeout=5000")
+        self.db.execute(f"pragma busy_timeout={BUSY_MS}")
         self.db.executescript(_SCHEMA)
         row = self.db.execute("select value from meta where key='schema'").fetchone()
         if row is None:
             self.db.execute("insert into meta values('schema', ?)", (str(SCHEMA_VERSION),))
             self.db.commit()
         elif row[0] != str(SCHEMA_VERSION):
-            raise sqlite3.DatabaseError("schema version mismatch")
+            raise SchemaMismatch("schema version mismatch")
 
     def refresh(self, home: Path) -> int:
         added = 0
-        with self.db:
+        self.db.execute("begin immediate")
+        try:
             for path in journal_files(home):
                 row = self.db.execute("select offset from files where path=?", (str(path),)).fetchone()
-                offset = row[0] if row else 0
+                stored = row[0] if row else None
+                offset = stored or 0
                 try:
                     if path.stat().st_size < offset:
                         offset = 0
@@ -56,7 +63,12 @@ class Index:
                          _text(rec.get("state")), json.dumps(rec, separators=(",", ":"))),
                     )
                     added += cur.rowcount
-                self.db.execute("insert or replace into files values(?,?)", (str(path), new_offset))
+                if new_offset != stored:
+                    self.db.execute("insert or replace into files values(?,?)", (str(path), new_offset))
+        except BaseException:
+            self.db.rollback()
+            raise
+        self.db.commit()
         return added
 
     def rebuild(self, home: Path) -> None:
@@ -112,12 +124,12 @@ def _warn(reason: str) -> None:
 
 def _dir_ok(d: Path) -> bool:
     d.mkdir(mode=0o700, parents=True, exist_ok=True)
-    st = os.stat(d)
-    return st.st_uid == os.getuid() and not st.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+    st = os.lstat(d)
+    return stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o077
 
 
 def _connect(path: Path) -> Index:
-    db = sqlite3.connect(path, timeout=5)
+    db = sqlite3.connect(path, timeout=BUSY_MS / 1000)
     try:
         db.execute("pragma journal_mode=wal")
         return Index(db)
@@ -126,19 +138,40 @@ def _connect(path: Path) -> Index:
         raise
 
 
-def open_index(cfg: Config) -> Index:
-    path = cfg.index_path
-    try:
-        if not _dir_ok(path.parent):
-            raise PermissionError("directory not owned by you or writable by others")
+def _corrupt(e: sqlite3.Error) -> bool:
+    if isinstance(e, SchemaMismatch):
+        return True
+    return getattr(e, "sqlite_errorname", "") in ("SQLITE_CORRUPT", "SQLITE_NOTADB")
+
+
+def _open_file(path: Path, home: Path) -> Index:
+    deleted = retried = False
+    while True:
+        idx = None
         try:
             idx = _connect(path)
-        except sqlite3.DatabaseError:
-            for suffix in ("", "-wal", "-shm"):
-                Path(str(path) + suffix).unlink(missing_ok=True)
-            idx = _connect(path)
+            idx.refresh(home)
+            return idx
+        except sqlite3.Error as e:
+            if idx is not None:
+                idx.db.close()
+            if _corrupt(e) and not deleted:
+                deleted = True
+                for suffix in ("", "-wal", "-shm"):
+                    Path(str(path) + suffix).unlink(missing_ok=True)
+            elif isinstance(e, sqlite3.OperationalError) and not _corrupt(e) and not retried:
+                retried = True
+            else:
+                raise
+
+
+def open_index(cfg: Config) -> Index:
+    try:
+        if not _dir_ok(cfg.index_path.parent):
+            raise PermissionError("directory is not a private directory of yours")
+        return _open_file(cfg.index_path, cfg.home)
     except (OSError, sqlite3.Error) as e:
         _warn(str(e))
         idx = Index(sqlite3.connect(":memory:"))
-    idx.refresh(cfg.home)
-    return idx
+        idx.refresh(cfg.home)
+        return idx
