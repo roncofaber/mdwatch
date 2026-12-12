@@ -1,0 +1,184 @@
+import os
+import re
+import shlex
+import subprocess
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from .checks import Ctx, _announce
+from .config import Config
+from .slurm import QueueRow, expand_nodes, to_seconds
+from .tags import tag_set, tag_value, tags_str
+from .warnlog import warn_once
+
+if TYPE_CHECKING:
+    from .collector import CollectorState, JobState
+
+_NAME = re.compile(r"[A-Za-z0-9_-]+")
+_KV = re.compile(r"[a-z][a-z0-9_]*=")
+_NUM = re.compile(r"[0-9]+(\.[0-9]+)?")
+
+
+def job_probe(tags: list[str]) -> str:
+    p = tag_value(tags, "probe")
+    if not p and (tag_set(tags, "lammps") or tag_set(tags, "target") or tag_value(tags, "rate")
+                  or tag_value(tags, "target")):
+        p = "lammps"
+    return p
+
+
+def probe_path(cfg: Config, name: str) -> Path | None:
+    if not _NAME.fullmatch(name):
+        return None
+    for d in cfg.probe_dirs:
+        p = d / name
+        if p.is_file() and os.access(p, os.X_OK):
+            return p
+    return None
+
+
+def run_probe(cfg: Config, name: str, mode: str, dirs: list[str], env: dict[str, str]) -> list[tuple[str, str]]:
+    path = probe_path(cfg, name)
+    if path is None:
+        looked = " and ".join(str(d) for d in cfg.probe_dirs)
+        warn_once(cfg, f"unknown probe '{name}' (looked in {looked})")
+        return []
+    full = {**os.environ, **env, "MDWATCH_SCAN_DEPTH": str(cfg.get("stall_depth"))}
+    try:
+        p = subprocess.run(
+            ["timeout", str(cfg.get("probe_timeout")), str(path), mode, *dirs],
+            capture_output=True, text=True, errors="replace", env=full, check=False,
+        )
+    except OSError:
+        return []
+    pairs = [tuple(ln.split("=", 1)) for ln in p.stdout.splitlines() if _KV.match(ln)]
+    return pairs[:50]
+
+
+def slow_nodes_before(st: "CollectorState", jobid: str, nodelist: str, now: int, days: int) -> str:
+    if not nodelist or nodelist == "(null)":
+        return ""
+    current = set(expand_nodes(nodelist))
+    keep = now - days * 86400
+    found = ""
+    for t, other, nodes in st.slow_nodesets:
+        if t < keep or other == jobid or not nodes:
+            continue
+        hit = sum(1 for n in nodes if n in current)
+        if hit == len(nodes) or (hit == len(current) and len(current) > 1):
+            found = other
+    return found
+
+
+def remember_slow_nodes(st: "CollectorState", jobid: str, nodelist: str, now: int, days: int) -> None:
+    if not nodelist or nodelist == "(null)":
+        return
+    keep = now - days * 86400
+    st.slow_nodesets[:] = [e for e in st.slow_nodesets if e[0] >= keep]
+    st.slow_nodesets.append((now, jobid, expand_nodes(nodelist)))
+
+
+def _suspects(setting: str, jobid: str) -> tuple[str, str]:
+    try:
+        cmd = shlex.split(setting)
+    except ValueError:
+        return "", ""
+    if not cmd:
+        return "", ""
+    try:
+        p = subprocess.run([*cmd, jobid], capture_output=True, text=True, errors="replace",
+                           timeout=120, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return "", ""
+    if p.returncode != 0:
+        return "", ""
+    suspects = "; ".join([ln for ln in p.stdout.splitlines() if ln][:20])
+    note = "" if suspects else "; node check found no suspect (interconnect or the node set as a whole?)"
+    return suspects, note
+
+
+def check_rate(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
+    cfg, now, tags, flags, jobid = ctx.cfg, ctx.now, js.tags, js.flags, row.jobid
+    expected = tag_value(tags, "rate")
+    slow_repeat = float(cfg.get("slow_repeat"))
+    want_slow = bool(_NUM.fullmatch(expected)) and (
+        js.slow_at is None or (slow_repeat > 0 and now - js.slow_at >= slow_repeat * 3600))
+    target_tag = tag_value(tags, "target")
+    want_target = (tag_set(tags, "target") or bool(target_tag)) and "short" not in flags
+    if not (want_slow or want_target):
+        return
+    e, limit = to_seconds(row.elapsed), to_seconds(row.limit)
+    if e < int(cfg.get("rate_warmup")) * 60:
+        return
+    before = js.rate
+    if before is not None and now - before[1] < int(cfg.get("rate_window")) * 60:
+        return
+    log = step_s = target = stop_after = ""
+    extra: list[tuple[str, str]] = []
+    for k, v in run_probe(cfg, job_probe(tags), "progress", [row.workdir, tag_value(tags, "watch")], {}):
+        if k == "step":
+            step_s = v
+        elif k == "log":
+            log = v
+        else:
+            if k == "target":
+                target = v
+            elif k == "stop_after":
+                stop_after = v
+            extra.append((k, v))
+    if not log or not step_s.isdecimal():
+        return
+    step = int(step_s)
+    js.rate = (log, now, step)
+    if before is None or before[0] != log or step <= before[2] or now <= before[1]:
+        return
+    rate = float(f"{(step - before[2]) / (now - before[1]):.2f}")
+    rate_s = f"{rate:.2f}"
+
+    def fields(*head: tuple[str, str]) -> dict[str, str]:
+        out = dict(head)
+        for k, v in extra:
+            out.setdefault(k, v)
+        return out
+
+    if want_slow:
+        exp = float(expected)
+        if rate < exp * (100 - int(cfg.get("rate_drop"))) / 100:
+            severe = rate < exp * int(cfg.get("rate_severe")) / 100
+            repeat = js.slow_at is not None
+            ntags = tags + ["notify=urgent"] if severe else tags
+            suspects, checked = _suspects(str(cfg.get("slow_check")), jobid)
+            if not repeat:
+                remember_slow_nodes(ctx.st, jobid, row.node, now, int(cfg.get("slow_memory")))
+            head = {"node": row.node, "elapsed": row.elapsed, "rate": rate_s, "expected_rate": expected,
+                    "severe": str(int(severe)), "repeat": str(int(repeat)), "suspect_nodes": suspects, "log": log}
+            tail = {"workdir": row.workdir, "tags": tags_str(tags)}
+            _announce(ctx, jobid, js, row.name, "SLOW", {**fields(*head.items()), **tail})
+            ctx.emit.notify(jobid, row.name, "SLOW",
+                            f"on {row.node}: {rate_s} steps/s, expected {expected}{', still' if repeat else ''}"
+                            f"{'; suspects: ' + suspects if suspects else ''}{checked}", ntags)
+            js.slow_at = now
+
+    if target_tag.isdecimal():
+        target = target_tag
+    if want_target and target.isdecimal() and int(target) > step:
+        left = limit - e if limit > 0 else None
+        if stop_after.isdecimal() and (left is None or int(stop_after) - e < left):
+            left = int(stop_after) - e
+        if left is not None and left > 0:
+            projected = int(step + rate * left)
+            if projected >= int(target):
+                flags.discard("shortonce")
+            elif "shortonce" not in flags:
+                flags.add("shortonce")
+            else:
+                needed = str(int((int(target) - step) / rate)) if rate > 0 else ""
+                _announce(ctx, jobid, js, row.name, "SHORT_OF_TARGET", {
+                    **fields(("node", row.node), ("elapsed", row.elapsed), ("timelimit", row.limit),
+                             ("step", step_s), ("rate", rate_s), ("projected_step", str(projected)),
+                             ("remaining_seconds", str(left)), ("needed_seconds", needed), ("log", log)),
+                    "workdir": row.workdir, "tags": tags_str(tags)})
+                ctx.emit.notify(jobid, row.name, "SHORT_OF_TARGET",
+                                f"on {row.node}: will stop near step {projected} of {target} at {rate_s} steps/s", tags)
+                flags.discard("shortonce")
+                flags.add("short")

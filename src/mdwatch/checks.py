@@ -1,0 +1,169 @@
+import os
+from dataclasses import dataclass
+from datetime import datetime
+from typing import TYPE_CHECKING
+
+from . import fsutil, lease
+from .config import Config
+from .emit import Emitter
+from .slurm import (
+    QueueRow,
+    own_jobs_ahead,
+    pend_warn_seconds,
+    scontrol_paths,
+    to_seconds,
+)
+from .tags import tag_value, tags_str
+from .warnlog import warn_once
+
+if TYPE_CHECKING:
+    from .collector import CollectorState, JobState
+
+
+class LeaseLost(Exception):
+    def __init__(self, host: str):
+        super().__init__(host)
+        self.host = host
+
+
+@dataclass
+class Ctx:
+    cfg: Config
+    st: "CollectorState"
+    emit: Emitter
+    now: int
+    held: lease.Lease | None = None
+    checked: bool = False
+
+    def new_job(self) -> None:
+        self.checked = False
+
+    def check_lease(self, fresh: bool = False) -> None:
+        if self.held is None or (self.checked and not fresh):
+            return
+        current = lease.read_lease(self.cfg.home)
+        self.checked = True
+        if current is not None and (current.host, current.epoch) != (self.held.host, self.held.epoch):
+            raise LeaseLost(current.host)
+
+
+def _announce(ctx: Ctx, jobid: str, js: "JobState", name: str, state: str, fields: dict[str, str]) -> None:
+    ctx.check_lease()
+    n = js.counts.get(state, 0) + 1
+    ctx.emit.emit(jobid, name, state, n, fields)
+    js.counts[state] = n
+    js.state = {"SUBMITTED": "PENDING", "REQUEUED": "PENDING", "STARTED": "RUNNING"}.get(state, state)
+    js.time = ctx.now
+
+
+def _submit_epoch(submitted: str) -> int | None:
+    try:
+        return int(datetime.strptime(submitted, "%Y-%m-%dT%H:%M:%S").timestamp())
+    except ValueError:
+        return None
+
+
+def check_pending(ctx: Ctx, row: QueueRow, js: "JobState", prev: str | None) -> None:
+    jobid, reason, tags = row.jobid, row.reason, js.tags
+    if reason.startswith("DependencyNeverSatisfied") and "depnever" not in js.flags:
+        _announce(ctx, jobid, js, row.name, "DEPENDENCY_NEVER_SATISFIED", {
+            "reason": reason, "submitted": row.submitted, "timelimit": row.limit,
+            "workdir": row.workdir, "tags": tags_str(tags)})
+        ctx.emit.notify(jobid, row.name, "DEPENDENCY_NEVER_SATISFIED", "its dependency can never be met", tags)
+        js.flags.add("depnever")
+    warn = tag_value(tags, "pend_warn") or str(ctx.cfg.get("pend_warn"))
+    if not warn or warn == "off":
+        return
+    secs = pend_warn_seconds(warn, row.limit)
+    if secs is None:
+        if "badpend" not in js.flags:
+            warn_once(ctx.cfg, f"job {jobid}: invalid pend_warn={warn} (use N, Nh, Nm or PCT%[:MIN[:MAX]])")
+        js.flags.add("badpend")
+        return
+    if secs <= 0:
+        return
+    if reason in ("Dependency", "BeginTime"):
+        js.pend_since = None
+        return
+    if js.pend_since is None:
+        js.pend_since = ctx.now
+        if not prev:
+            js.pend_since = _submit_epoch(row.submitted) or ctx.now
+    if ctx.now - js.pend_since < secs or "pend" in js.flags:
+        return
+    waited = (ctx.now - js.pend_since) // 60
+    ahead = own_jobs_ahead(ctx.cfg, jobid) if reason == "Priority" else []
+    note = f"; behind your own {','.join(ahead)} (lower them: scontrol update JobId={ahead[0]} Nice=100)" if ahead else ""
+    _announce(ctx, jobid, js, row.name, "PENDING_TOO_LONG", {
+        "reason": reason, "pending_hours": str(waited // 60), "pending_minutes": str(waited),
+        "submitted": row.submitted, "timelimit": row.limit, "workdir": row.workdir,
+        "ahead_own": ",".join(ahead), "tags": tags_str(tags)})
+    ctx.emit.notify(jobid, row.name, "PENDING_TOO_LONG",
+                    f"pending {waited // 60}h{waited % 60}m: {reason.split(',')[0]}{note}", tags)
+    js.flags.add("pend")
+
+
+def _recent_file(path: str, depth: int, cutoff: float) -> bool:
+    def walk(d: str, level: int) -> bool:
+        try:
+            with os.scandir(d) as it:
+                for e in it:
+                    try:
+                        if e.is_file(follow_symlinks=False):
+                            if e.stat(follow_symlinks=False).st_mtime > cutoff:
+                                return True
+                        elif level < depth and e.is_dir(follow_symlinks=False) and walk(e.path, level + 1):
+                            return True
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+        return False
+
+    if os.path.isdir(path) and not os.path.islink(path):
+        return depth >= 1 and walk(path, 1)
+    try:
+        return os.path.isfile(path) and not os.path.islink(path) and os.stat(path).st_mtime > cutoff
+    except OSError:
+        return False
+
+
+def _job_active(ctx: Ctx, jobid: str, js: "JobState", workdir: str, minutes: int) -> bool:
+    if js.paths is None:
+        js.paths = scontrol_paths(jobid)
+    depth = int(ctx.cfg.get("stall_depth"))
+    cutoff = fsutil.now() - minutes * 60
+    for p in (*js.paths, tag_value(js.tags, "watch")):
+        if p and os.path.exists(p) and _recent_file(p, depth, cutoff):
+            return True
+    if not os.path.isdir(workdir):
+        return True
+    return _recent_file(workdir, depth, cutoff)
+
+
+def check_running(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
+    from .rate import check_rate
+
+    jobid, tags, flags = row.jobid, js.tags, js.flags
+    e, limit = to_seconds(row.elapsed), to_seconds(row.limit)
+    warn = tag_value(tags, "walltime_warn")
+    if warn != "off" and not warn.isdecimal():
+        warn = str(ctx.cfg.get("walltime_warn"))
+    if warn != "off" and limit > 0 and "near" not in flags and e * 100 // limit >= int(warn):
+        _announce(ctx, jobid, js, row.name, "NEAR_TIMEOUT", {
+            "node": row.node, "elapsed": row.elapsed, "timelimit": row.limit,
+            "workdir": row.workdir, "tags": tags_str(tags)})
+        ctx.emit.notify(jobid, row.name, "NEAR_TIMEOUT", f"at {row.elapsed} of {row.limit}", tags)
+        flags.add("near")
+    stall_s = tag_value(tags, "stall") or str(ctx.cfg.get("stall_minutes"))
+    if stall_s.isdecimal() and int(stall_s) > 0 and e > int(stall_s) * 60:
+        stall = int(stall_s)
+        if _job_active(ctx, jobid, js, row.workdir, stall):
+            flags.discard("stall")
+        elif "stall" not in flags:
+            _announce(ctx, jobid, js, row.name, "STALLED", {
+                "node": row.node, "elapsed": row.elapsed, "timelimit": row.limit,
+                "workdir": row.workdir, "idle_minutes": str(stall), "tags": tags_str(tags)})
+            ctx.emit.notify(jobid, row.name, "STALLED", f"on {row.node}: no output for {stall} min", tags)
+            flags.add("stall")
+    check_rate(ctx, row, js)

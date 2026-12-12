@@ -2,7 +2,7 @@
 # example hook: push mdwatch events to an ntfy.sh topic
 #
 # The built-in push (MDWATCH_NTFY_TOPIC) covers most needs; use this hook for
-# custom formatting. Copy it into ~/.config/mdwatch/hooks.d/ and set the topic.
+# custom formatting. Copy it into ~/.mdwatch/hooks.d/ and set the topic.
 # mdwatch-states: FAILED TIMEOUT OUT_OF_MEMORY NODE_FAIL STALLED FINISHED
 
 event=$(cat) || true

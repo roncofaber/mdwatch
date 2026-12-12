@@ -1,6 +1,6 @@
 # mdwatch
 
-Job event watcher for SLURM. It polls your jobs once a minute, writes one JSON file per state change, runs your hook scripts on each event, and can push notifications to your phone through [ntfy](https://ntfy.sh). It works for any kind of job, needs no root access and no daemon, and depends only on bash, the SLURM client tools, python3 and coreutils.
+Job event watcher for SLURM. It polls your jobs once a minute, writes one JSON file per state change, runs your hook scripts on each event, and can push notifications to your phone through [ntfy](https://ntfy.sh). It works for any kind of job, needs no root access and no daemon, and needs only Python 3.12 (standard library), the SLURM client tools and coreutils.
 
 Agents and scripts can ask "what happened?" (`mdwatch events`) or block until a job ends (`mdwatch wait`) instead of polling `squeue` in a loop. Agents should run `mdwatch wait` as a background command, since a foreground wait outlives most tool timeouts.
 
@@ -12,9 +12,30 @@ mdwatch/bin/mdwatch install
 mdwatch status
 ```
 
-`install` creates the config and state directories, links `~/.local/bin/mdwatch`, and schedules `mdwatch watch` every minute: a cron entry, or a systemd user timer where crontab is not allowed. For the timer to keep running after you log out, the cluster must allow `loginctl enable-linger $USER`. `mdwatch remove` unschedules it and keeps your events.
+mdwatch needs Python 3.12 or newer; the shim picks `$MDWATCH_PYTHON`, the checkout's `.venv`, then `python3.12`, `python3.13` and `python3`, and exits 2 if the one it finds is older. `install` creates the home directory with `config.toml`, `hooks.d/00-log-to-file.sh`, `events/` and `probes/`, links `~/.local/bin/mdwatch`, and schedules `mdwatch watch` every minute: a cron entry, or a systemd user timer where crontab is not allowed. For the timer to keep running after you log out, the cluster must allow `loginctl enable-linger $USER`. `mdwatch remove` unschedules it and keeps your events.
 
-Version 0.15.0 is the last bash release (branch `v0`). Once you run `mdwatch migrate` from the Python 1.0, every bash command, including old timers and running waits on other login nodes, forwards to the 1.0 install named in `$MDWATCH_STATE_DIR/migrated`.
+## Layout
+
+Everything lives under `~/.mdwatch` (override with `MDWATCH_HOME`):
+
+- `config.toml`: settings (see [Configuration](#configuration)).
+- `journal/YYYY-MM/*.ndjson`: the append-only journal, one file per collector run; every event is a journal record first.
+- `events/`: one JSON file per event, derived from the journal.
+- `lease`, `collector/`, `hosts/`: the collector lease, its state and one heartbeat per login node.
+- `hooks.d/`, `probes/`, `logs/`: your hooks, your probes and the warnings log.
+
+Only one collector runs at a time. Each `mdwatch watch` pass tries to take a lease (`lease` holds `host`, `pid`, `epoch` and `expires`); the holder polls and the other login nodes stand by until the lease expires, so events are not duplicated and a second login node takes over when the first goes down. `mdwatch status --json` shows the current `lease`.
+
+The journal is the source of truth. A per-node SQLite index of it, kept under `/tmp` (set `MDWATCH_INDEX` to move it), answers `events` and `show` quickly and is rebuilt from the journal whenever it is missing. `wait` does not use the index: it reads the shared event files and `sacct`, so it runs on compute nodes too and a job can wait for another job without a login node.
+
+## Upgrading from the bash collector
+
+Version 0.15.0 is the last bash release (branch `v0`). To move an account to the Python collector (0.16):
+
+1. Clone the Python collector beside the bash one, for example into `<share>/mdwatch-py`.
+2. Do not run `install` on a migrating account: it would point the link and the timer at the new install with empty state, and it would announce every known job again.
+3. Run `<share>/mdwatch-py/bin/mdwatch migrate`. It copies the events, job state, hooks, probes and settings of `~/.local/state/mdwatch` and `~/.config/mdwatch` into `~/.mdwatch`, points the timer at the new install and writes the marker `~/.local/state/mdwatch/migrated` (and `~/.mdwatch/migrated`, so a bash `mdwatch` called from a hook of the new install forwards too). It then holds the bash collector's lock for twice the `interval` setting so a bash-collector timer on another login node, which may not see the marker yet, cannot run a pass. The bash `mdwatch` on your PATH and any running bash `wait` then forward to the new install. `~/.local/bin/mdwatch` is not changed. `--from DIR` names a bash-collector state directory other than `~/.local/state/mdwatch`, and `--force` repeats a migration.
+4. `mdwatch migrate --back` removes the marker and points the timer at the bash script again. All state is kept; events written since the migration stay in `~/.mdwatch` and the bash collector does not see them. It resumes from its migration-time state, so jobs that changed under the Python collector are announced again. A Python-collector `wait` that is already running stays on it and still finishes through `sacct`.
 
 ## Commands
 
@@ -24,9 +45,11 @@ Version 0.15.0 is the last bash release (branch `v0`). Once you run `mdwatch mig
 | `mdwatch show JOBID [LINES]` | the job's latest event, workdir, and the tail of its stdout/stderr |
 | `mdwatch wait JOBID... [--dir DIR]... [--timeout S] [--any\|--fail-fast] [--on EVENT,...]` | block until the jobs end; exit 0 if all finished, 1 otherwise, 124 on timeout. `--any` returns when the first job ends, `--fail-fast` when one ends other than FINISHED; the jobs still running are listed on stderr. `--dir DIR` adds your queued jobs whose workdir is DIR or below it, including jobs submitted while waiting. `--on SLOW,STALLED,PENDING_TOO_LONG` returns 3 when a watched job raises one of these events after the wait started. A wait hands its unreported jobs to a newer installed version: it runs `"$MDWATCH_SELF" version` (default: the script itself) after each sleep and re-execs when the version differs |
 | `mdwatch cancel JOBID... -m WHY` | record why, then `scancel`: the `CANCELLED` event carries `cancel_reason`, and `wait` reports `CANCELLED_EXPECTED`, which `--fail-fast` and the exit code do not count as a failure |
-| `mdwatch status [--json]` | configuration and scheduler state; `--json` prints one object with `version`, `user`, `clusters`, `home`, `hooks_active`, `scheduler`, `hosts` (`host`, `age_min`), `warnings` (last 5) and `known_jobs` |
+| `mdwatch status [--json]` | configuration and scheduler state; `--json` prints one object with `version`, `user`, `clusters`, `home`, `hooks_active`, `scheduler`, `lease`, `index`, `settings` (each setting's `value` and `source`), `hosts` (`host`, `age_min`), `warnings` (last 5) and `known_jobs` |
 | `mdwatch watch` | one poll pass (the scheduler runs this) |
 | `mdwatch install` / `remove` | schedule or unschedule the watcher |
+| `mdwatch daemon` | foreground poll loop, a last-resort scheduler |
+| `mdwatch migrate [--from DIR] [--force]` / `migrate --back` | move a bash-collector install into 0.16, or return the timer to the bash collector |
 
 ## Events
 
@@ -45,7 +68,7 @@ Version 0.15.0 is the last bash release (branch `v0`). Once you run `mdwatch mig
 
 Terminal events of jobs with a probe also carry the keys of its `final` report (see [Probes](#probes)). For LAMMPS (jobs tagged `lammps`, or `rate=` without `probe=`) these are `lammps_log` and the load imbalance of its last "MPI task timing breakdown": `pair_varavg`, `kspace_varavg` (%varavg) and `max_over_avg` (largest max/avg time of the two). A slow or unhealthy node shows as high values.
 
-Array tasks are tracked individually (`1234_7`). Jobs that start and end between two polls are still caught from accounting. Events live in `~/.local/state/mdwatch/events/`; a terminal event looks like:
+Array tasks are tracked individually (`1234_7`). Jobs that start and end between two polls are still caught from accounting. Events live in `~/.mdwatch/events/`; a terminal event looks like:
 
 ```json
 {
@@ -98,7 +121,7 @@ Set `MDWATCH_STALL_MINUTES` to apply a stall window to every job, and `MDWATCH_P
 
 ## Probes
 
-A probe teaches mdwatch to read one program's output. It is an executable named after the program, looked up in `~/.config/mdwatch/probes.d/` (`MDWATCH_PROBES_DIR`) and then in `probes/` of this repository, so a user probe overrides a shipped one. mdwatch calls it with a mode and the job's workdir and `watch=` path, with `MDWATCH_SCAN_DEPTH` set to the search depth, and reads `key=value` lines from its stdout:
+A probe teaches mdwatch to read one program's output. It is an executable named after the program, looked up in `MDWATCH_PROBES_DIR`, then `~/.mdwatch/probes/` and `~/.config/mdwatch/probes.d/`, and then in `probes/` of this repository, so a user probe overrides a shipped one. mdwatch calls it with a mode and the job's workdir and `watch=` path, with `MDWATCH_SCAN_DEPTH` set to the search depth, and reads `key=value` lines from its stdout:
 
 | Call | Prints |
 |---|---|
@@ -109,7 +132,7 @@ A probe prints nothing when it finds no data, must finish within `MDWATCH_PROBE_
 
 ## Hooks
 
-Every executable in `~/.config/mdwatch/hooks.d/` runs on each event with the event JSON on stdin and its path in `MDWATCH_EVENT_FILE`. Hooks run detached with a timeout (`MDWATCH_HOOK_TIMEOUT`, default 30 s), so a slow hook never delays the poll. To receive only some states, add a line near the top of the hook:
+Every executable in `~/.mdwatch/hooks.d/` runs on each event with the event JSON on stdin and its path in `MDWATCH_EVENT_FILE`. Hooks run detached with a timeout (`MDWATCH_HOOK_TIMEOUT`, default 30 s), so a slow hook never delays the poll. To receive only some states, add a line near the top of the hook:
 
 ```bash
 # mdwatch-states: FAILED TIMEOUT OUT_OF_MEMORY
@@ -119,11 +142,18 @@ Examples in `examples/`:
 
 - `log-to-file.sh`: one line per event in `hooks.log` (installed by default).
 - `ntfy.sh`: standalone ntfy push, if you want different formatting from the built-in one.
-- `opencode-agent.sh`: starts a headless [opencode](https://opencode.ai) agent that diagnoses failed or stalled jobs. It runs read-only in the job's workdir (it can read files and run `sacct`, `squeue` and `mdwatch show`, but cannot edit, submit or cancel), writes its log to `~/.local/state/mdwatch/agent_logs/`, and pushes its final `DIAGNOSIS:` line to ntfy. Agents run one at a time (opencode keeps its sessions in one SQLite database, which breaks under concurrent writers on NFS homes); each agent is told about other jobs that failed in the last 10 minutes, and a job already named in a sibling's diagnosis is skipped, so a batch of chains failing for one reason produces one diagnosis. Timers and cron do not load your shell profile, so it sources `MDWATCH_AGENT_ENV` (default `~/.secrets.env`) for API keys; set the model with `MDWATCH_AGENT_MODEL`.
+- `opencode-agent.sh`: starts a headless [opencode](https://opencode.ai) agent that diagnoses failed or stalled jobs. It runs read-only in the job's workdir (it can read files and run `sacct`, `squeue` and `mdwatch show`, but cannot edit, submit or cancel), writes its log to `~/.mdwatch/agent_logs/`, and pushes its final `DIAGNOSIS:` line to ntfy. Agents run one at a time (opencode keeps its sessions in one SQLite database, which breaks under concurrent writers on NFS homes); each agent is told about other jobs that failed in the last 10 minutes, and a job already named in a sibling's diagnosis is skipped, so a batch of chains failing for one reason produces one diagnosis. Timers and cron do not load your shell profile, so it sources `MDWATCH_AGENT_ENV` (default `~/.secrets.env`) for API keys; set the model with `MDWATCH_AGENT_MODEL`.
 
 ## Configuration
 
-`~/.config/mdwatch/config.env`; every setting is optional:
+`~/.mdwatch/config.toml`; every setting is optional. Keys are the `MDWATCH_` names in lower case (`ntfy_topic`, `walltime_warn`, ...), and an unknown key is an error:
+
+```toml
+ntfy_topic = "my-unguessable-topic"
+walltime_warn = 90
+```
+
+`~/.config/mdwatch/config.env` is still read when there is no `config.toml`. When `MDWATCH_CONFIG` names a file, that file is always read and overrides `config.toml`. Environment variables `MDWATCH_*` override both. The settings below use their `config.env` names:
 
 ```bash
 MDWATCH_CLUSTERS=           # squeue/sacct -M value; empty = local cluster
@@ -132,7 +162,7 @@ MDWATCH_NTFY_URL=https://ntfy.sh
 MDWATCH_NTFY_STATES="STARTED REQUEUED PENDING_TOO_LONG DEPENDENCY_NEVER_SATISFIED NEAR_TIMEOUT STALLED SLOW SHORT_OF_TARGET HOST_DOWN HOST_BACK FINISHED FAILED TIMEOUT ..."
 MDWATCH_WALLTIME_WARN=90    # percent of the time limit for NEAR_TIMEOUT
 MDWATCH_PEND_WARN=          # default pend_warn for every job, e.g. 25%:1h:12h; empty = only tagged jobs
-MDWATCH_PROBES_DIR=~/.config/mdwatch/probes.d   # user probes, searched before the shipped ones
+MDWATCH_PROBES_DIR=         # extra probes directory, searched before the shipped ones
 MDWATCH_PROBE_TIMEOUT=20    # seconds a probe may run
 MDWATCH_RATE_DROP=25        # SLOW when a rate= job is this percent below its expected rate
 MDWATCH_RATE_SEVERE=30      # below this percent of the expected rate, SLOW pushes at urgent priority
@@ -146,24 +176,32 @@ MDWATCH_STALL_MINUTES=0     # default stall window; 0 = only jobs tagged stall=N
 MDWATCH_KEEP_HOURS=48       # forget finished jobs after this long
 MDWATCH_EVENT_DAYS=60       # delete older event files
 MDWATCH_HOST_STALE=15       # HOST_DOWN after this many minutes without a pass from a host; 0 = off
+MDWATCH_HOOK_TIMEOUT=30     # seconds a hook may run
+MDWATCH_WAIT_INTERVAL=20    # seconds between checks in mdwatch wait
+MDWATCH_INTERVAL=60         # seconds between polls of mdwatch daemon; the collector lease lasts three times this
+MDWATCH_LEASE_SETTLE=2      # seconds a new collector waits to confirm it won the lease
+MDWATCH_STALL_DEPTH=4       # directory depth searched for activity (stall=) and passed to probes as MDWATCH_SCAN_DEPTH
+MDWATCH_INDEX=              # path of the per-node SQLite index; empty = /tmp/mdwatch-UID/index-HASH.sqlite
 ```
 
 Notifications from one poll are batched into a single push.
 
 ## Several hosts
 
-The timer can run on several machines that share the home directory, for example two login nodes: the state directory is locked, so only one pass runs at a time and events are not duplicated, and either host keeps watching when the other goes down. Each pass leaves a heartbeat in `~/.local/state/mdwatch/hosts/`. When another host's heartbeat is older than `MDWATCH_HOST_STALE` minutes, mdwatch pushes `HOST_DOWN` once (and lists it in `mdwatch status`), then `HOST_BACK` when that host's timer runs again. `mdwatch status` shows each host's last pass; a host silent for 7 days is forgotten.
+The timer can run on several machines that share the home directory, for example two login nodes: the collector lease means only one polls at a time, and either host keeps watching when the other goes down. Each pass leaves a heartbeat in `~/.mdwatch/hosts/`. When another host's heartbeat is older than `MDWATCH_HOST_STALE` minutes, mdwatch pushes `HOST_DOWN` once (and lists it in `mdwatch status`), then `HOST_BACK` when that host's timer runs again. `mdwatch status` shows each host's last pass; a host silent for 7 days is forgotten.
 
 ## Site notes: LBL Lawrencium (LRC)
 
 These notes apply only to the Lawrencium cluster at Berkeley Lab; the tool itself is site-independent.
 
 - `crontab` and `scrontab` are disabled for regular users, so `install` falls back to the systemd user timer. Linger is enabled for users, so the timer survives logout, but the login nodes keep it on a tmpfs root: a reboot loses linger and stops the timer until you log in and turn it on again (`loginctl enable-linger`, or `lrc-resume` from nano-lrc-skills). Enable linger and the timer on two login nodes so one keeps watching while the other reboots.
-- `/usr/bin/python3` is Python 3.6, which is enough for mdwatch.
+- `/usr/bin/python3` is Python 3.6, too old for 0.16; the login nodes have `/usr/bin/python3.12`, which the shim finds.
 - For the agent hook, LBL's CBorg gateway serves free models; configure a CBorg provider in opencode and set `MDWATCH_AGENT_MODEL` to it (for example `cborg/lbl/cborg-coder-max`).
 
 ## Development
 
 ```bash
+python3.12 -m venv .venv && .venv/bin/pip install -e '.[dev]'
+.venv/bin/pytest -q && .venv/bin/ruff check src tests/py
 tests/run.sh    # scenario tests against fake squeue/sacct/scontrol
 ```

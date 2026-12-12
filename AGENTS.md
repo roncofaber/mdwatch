@@ -1,20 +1,20 @@
 # Agent instructions
 
-mdwatch is one bash script, `bin/mdwatch`, a SLURM job event watcher with hooks; `examples/` holds hook scripts and `tests/` the scenario tests against fake SLURM clients (`tests/fakebin.sh`). The README documents every command, event, per-job option and setting.
+mdwatch is a SLURM job event watcher with hooks, written in Python: `bin/mdwatch` is a small shell shim that runs the package in `src/mdwatch`. `examples/` holds hook scripts, `tests/py/` the unit tests and `tests/run.sh` the scenario tests against fake SLURM clients (`tests/fakebin.sh`). The README documents every command, event, per-job option and setting.
 
 ## Before saying a change is done
 
 ```bash
-tests/run.sh && shellcheck -S warning bin/mdwatch examples/*.sh tests/*.sh probes/*
+.venv/bin/pytest -q && .venv/bin/ruff check src tests/py && tests/run.sh
 ```
 
-Both must pass (CI runs the same). A new event, option or setting gets a scenario test, a line in the README table and in the usage header of `bin/mdwatch`; bump `VERSION` for user-visible changes.
+All three must pass (CI runs the same, plus shellcheck on the shell files). A new event, option or setting gets a test, a line in the README table and in the usage text in `src/mdwatch/cli.py`; bump `__version__` for user-visible changes.
 
 ## Rules that are easy to miss
 
-- Runtime dependencies stay bash, the SLURM client tools, python3 3.6+ and coreutils: no new tools, no root, no daemon.
+- Runtime dependencies stay Python >= 3.12 stdlib, the SLURM client tools and coreutils: no third-party packages, no root.
+- The journal (`journal/*.ndjson`) and event-file formats, and the arguments and exit codes of `wait`, are contracts that agents and hooks depend on: add fields, never rename, remove or reorder them.
 - `squeue` fields are `|`-separated with the free-text job comment last; add new fields before it and update the fixtures in `tests/run.sh` and the format line in `tests/fakebin.sh`.
-- `known_jobs` is read by older versions after a downgrade and by newer ones after an upgrade: only append fields, never reorder them.
 - Hooks run detached with a timeout; nothing in a poll may block on a hook, the network or a slow filesystem.
 - Site notes (Lawrencium) stay in the README's site section; the tool itself is site-independent.
-- Deployments (e.g. `/global/home/groups/nano/share/mdwatch`) are never edited in place; the 0.x deployment follows branch `v0` by fast-forward, and `main` becomes the Python 1.0 line.
+- Deployments (e.g. `/global/home/groups/nano/share/mdwatch-py`) are never edited in place; they follow `main` by fast-forward, and the bash line (0.15 and earlier) lives on branch `v0`.
