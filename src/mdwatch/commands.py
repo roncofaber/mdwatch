@@ -245,6 +245,9 @@ def cmd_campaign(cfg, args) -> int:
         campaigns.add(cfg.home, rest[0], rest[1:], description)
         return 0
     if sub == "remove" and len(rest) == 1 and not as_json:
+        if not campaigns.NAME.fullmatch(rest[0]):
+            sys.stderr.write(f"mdwatch campaign: bad name: {rest[0]}\n")
+            return 2
         if campaigns.remove(cfg.home, rest[0]):
             return 0
         sys.stderr.write(f"mdwatch campaign: no such campaign: {rest[0]}\n")

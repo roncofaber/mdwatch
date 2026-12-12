@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import sys
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,7 +29,8 @@ def load_all(home: Path) -> list[Campaign]:
         try:
             with open(path, "rb") as f:
                 data = tomllib.load(f)
-        except (OSError, tomllib.TOMLDecodeError):
+        except (OSError, tomllib.TOMLDecodeError) as e:
+            sys.stderr.write(f"mdwatch: skipping unreadable campaign file {path}: {e}\n")
             continue
         dirs = data.get("dirs", [])
         out.append(Campaign(path.parent.name, [str(d) for d in dirs] if isinstance(dirs, list) else [],
@@ -36,16 +38,22 @@ def load_all(home: Path) -> list[Campaign]:
     return out
 
 
+def _quote(v: str) -> str:
+    return json.dumps(v, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
 def add(home: Path, name: str, dirs: list[str], description: str) -> Campaign:
     resolved = list(dict.fromkeys(str(Path(d).resolve()) for d in dirs))
     c = Campaign(name, resolved, description)
-    body = (f"description = {json.dumps(description)}\n"
-            f"dirs = [{', '.join(json.dumps(d) for d in resolved)}]\n")
+    body = (f"description = {_quote(description)}\n"
+            f"dirs = [{', '.join(_quote(d) for d in resolved)}]\n")
     fsutil.atomic_write(_root(home) / name / "campaign.toml", body)
     return c
 
 
 def remove(home: Path, name: str) -> bool:
+    if not NAME.fullmatch(name):
+        return False
     folder = _root(home) / name
     if not (folder / "campaign.toml").exists():
         return False

@@ -84,3 +84,23 @@ def test_index_records(cfg, journal):
     recs = open_index(cfg).records("job_event")
     assert len(recs) == 1 and "id" in recs[0] and "ts" in recs[0]
     assert os.path.isdir(cfg.home)
+
+
+def test_remove_rejects_paths_outside_campaigns(home, run, tmp_path):
+    campaigns.add(home, "c1", ["/x"], "")
+    victim = home / "x"
+    victim.mkdir()
+    (victim / "keep").write_text("1")
+    assert not campaigns.remove(home, "../x")
+    assert (victim / "keep").exists()
+    assert run("campaign", "remove", "../x").returncode == 2
+
+
+def test_toml_round_trip_non_ascii(home, capsys):
+    desc = 'café \U0001F9EA "q" \\ \x7f\ttab'
+    campaigns.add(home, "u", ["/s/ü\U0001F9EA"], desc)
+    [c] = campaigns.load_all(home)
+    assert c.description == desc and c.dirs == ["/s/ü\U0001F9EA"]
+    (home / "campaigns" / "u" / "campaign.toml").write_text("dirs = [")
+    assert campaigns.load_all(home) == []
+    assert "skipping unreadable campaign file" in capsys.readouterr().err
