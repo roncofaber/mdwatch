@@ -1,4 +1,6 @@
+import contextlib
 import os
+import signal
 import time
 
 from mdwatch import fsutil
@@ -30,11 +32,17 @@ def test_hung_slow_check_returns_on_time(tmp_path):
 
 def test_escaped_descendant_holding_the_pipe_does_not_stall(tmp_path):
     p = tmp_path / "escape.sh"
-    p.write_text("#!/bin/sh\nsetsid sleep 100 &\necho hi\nsleep 100\n")
+    pids = tmp_path / "pids"
+    p.write_text(f"#!/bin/sh\nsetsid sleep 100 &\necho $! >> {pids}\necho hi\nsleep 100\n")
     os.chmod(p, 0o755)
-    t = time.monotonic()
-    assert run_check(str(p), "1", timeout=1) is None
-    assert time.monotonic() - t < 3.5
-    t = time.monotonic()
-    assert fsutil.run_bounded([str(p)], 1) == (None, "hi\n", "")
-    assert time.monotonic() - t < 3.5
+    try:
+        t = time.monotonic()
+        assert run_check(str(p), "1", timeout=1) is None
+        assert time.monotonic() - t < 3.5
+        t = time.monotonic()
+        assert fsutil.run_bounded([str(p)], 1) == (None, "hi\n", "")
+        assert time.monotonic() - t < 3.5
+    finally:
+        for pid in pids.read_text().split():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(pid), signal.SIGKILL)
