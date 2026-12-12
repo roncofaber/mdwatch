@@ -43,7 +43,7 @@ The journal is the source of truth. A per-node SQLite index of it, kept under `/
 | `mdwatch attention [--all] [--json]` | open problems: jobs whose latest `FAILED`, `TIMEOUT`, `OUT_OF_MEMORY`, `NODE_FAIL`, `BOOT_FAIL`, `DEADLINE`, `SLOW`, `STALLED`, `SHORT_OF_TARGET`, `PENDING_TOO_LONG` or `DEPENDENCY_NEVER_SATISFIED` event is not yet closed, and `HOST_DOWN` hosts. An item is `JOBID:STATE` (or `host:HOST:HOST_DOWN`), derived from the journal and escalated after `MDWATCH_ATTENTION_TIMEOUT` minutes; items whose last event is older than `MDWATCH_ATTENTION_DAYS` days are not listed; `--all` adds closed items. A later terminal event, `STARTED` or `HOST_BACK` resolves the matching items; a terminal problem stays open until acked, or until the same workdir has a later `FINISHED` job |
 | `mdwatch attention ack ID... -m WHY [--by NAME]` | close items until a newer event of the same item; an unknown ID exits 2 and writes nothing |
 | `mdwatch nodes [--json]` | nodes on the exclusion list (`MDWATCH_EXCLUDED_CMD`, TSV lines `NODE LAYER PARTITION RECHECK STATUS REASON`) and suspect nodes named in `SLOW` or `NODE_FAIL` events of the last `MDWATCH_SLOW_MEMORY` days; a failing `excluded_cmd` is reported as a warning (`excluded_error` in JSON) |
-| `mdwatch top [--once] [--json]` | one screen: collector health, open attention items, campaigns with job counts and slow jobs, jobs outside any campaign, excluded and suspect nodes. It prints the settings that filter it (`attention_timeout`, `attention_days`, `slow_memory`); a missing lease or no fresh host heartbeat shows as a `COLLECTOR_SILENT` item. `--json` prints `version`, `generated`, `settings`, `health`, `attention`, `campaigns`, `other_jobs`, `nodes` and `agents` |
+| `mdwatch top [--once] [--json]` | one screen: collector health, open attention items, campaigns with job counts and slow jobs, jobs outside any campaign, excluded and suspect nodes. It prints the settings that filter it (`attention_timeout`, `attention_days`, `slow_memory`, `host_stale`); a missing lease or no fresh host heartbeat shows as a `COLLECTOR_SILENT` item. `--json` prints `version`, `generated`, `settings`, `health`, `attention`, `campaigns`, `other_jobs`, `nodes` and `agents` |
 | `mdwatch status [--json]` | configuration and scheduler state; `--json` prints one object with `version`, `user`, `clusters`, `home`, `hooks_active`, `scheduler`, `lease`, `index`, `settings` (each setting's `value` and `source`), `hosts` (`host`, `age_min`), `warnings` (last 5) and `known_jobs` |
 | `mdwatch watch` | one poll pass (the scheduler runs this) |
 | `mdwatch install` / `remove` | schedule or unschedule the watcher |
@@ -170,6 +170,7 @@ MDWATCH_WALLTIME_WARN=90    # percent of the time limit for NEAR_TIMEOUT
 MDWATCH_PEND_WARN=          # default pend_warn for every job, e.g. 25%:1h:12h; empty = only tagged jobs
 MDWATCH_PROBES_DIR=         # extra probes directory, searched before the shipped ones
 MDWATCH_PROBE_TIMEOUT=20    # seconds a probe may run
+MDWATCH_CHECK_TIMEOUT=120   # seconds slow_check and pend_check may run
 MDWATCH_RATE_DROP=25        # SLOW when a rate= job is this percent below its expected rate
 MDWATCH_RATE_SEVERE=30      # below this percent of the expected rate, SLOW pushes at urgent priority
 MDWATCH_SLOW_REPEAT=3       # hours between repeated SLOW events while a job stays slow; 0 = once

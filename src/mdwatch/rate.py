@@ -44,10 +44,13 @@ def run_probe(cfg: Config, name: str, mode: str, dirs: list[str], env: dict[str,
         return []
     full = {**os.environ, **env, "MDWATCH_SCAN_DEPTH": str(cfg.get("stall_depth"))}
     try:
-        _, stdout, _ = fsutil.run_bounded([str(path), mode, *dirs], int(cfg.get("probe_timeout")), env=full)
+        code, stdout, _ = fsutil.run_bounded([str(path), mode, *dirs], int(cfg.get("probe_timeout")), env=full)
     except OSError:
         return []
-    pairs = [tuple(ln.split("=", 1)) for ln in stdout.splitlines() if _KV.match(ln)]
+    lines = stdout.splitlines()
+    if code is None and lines and not stdout.endswith("\n"):
+        lines.pop()
+    pairs = [tuple(ln.split("=", 1)) for ln in lines if _KV.match(ln)]
     return pairs[:50]
 
 
@@ -74,8 +77,8 @@ def remember_slow_nodes(st: "CollectorState", jobid: str, nodelist: str, now: in
     st.slow_nodesets.append((now, jobid, expand_nodes(nodelist)))
 
 
-def _suspects(setting: str, jobid: str) -> tuple[str, str]:
-    suspects = run_check(setting, jobid)
+def _suspects(setting: str, jobid: str, timeout: int) -> tuple[str, str]:
+    suspects = run_check(setting, jobid, timeout)
     if suspects is None:
         return "", ""
     note = "" if suspects else "; node check found no suspect (interconnect or the node set as a whole?)"
@@ -132,7 +135,7 @@ def check_rate(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
             severe = rate < exp * int(cfg.get("rate_severe")) / 100
             repeat = js.slow_at is not None
             ntags = tags + ["notify=urgent"] if severe else tags
-            suspects, checked = _suspects(str(cfg.get("slow_check")), jobid)
+            suspects, checked = _suspects(str(cfg.get("slow_check")), jobid, int(cfg.get("check_timeout")))
             if not repeat:
                 remember_slow_nodes(ctx.st, jobid, row.node, now, int(cfg.get("slow_memory")))
             head = {"node": row.node, "elapsed": row.elapsed, "rate": rate_s, "expected_rate": expected,

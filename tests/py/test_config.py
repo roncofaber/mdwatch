@@ -92,3 +92,10 @@ def test_unknown_toml_setting_rejected_tables_ignored(home, tmp_path):
     (home / "config.toml").write_text("rate_dorp = 30\n")
     with pytest.raises(ConfigError, match=r"config.toml.*unknown setting: rate_dorp"):
         load_config(env(home, tmp_path))
+
+
+@pytest.mark.parametrize("key", ["probe_timeout", "check_timeout"])
+def test_timeouts_must_be_positive(home, tmp_path, key):
+    assert load_config(env(home, tmp_path)).get("check_timeout") == 120
+    with pytest.raises(ConfigError, match=key):
+        load_config(env(home, tmp_path, **{f"MDWATCH_{key.upper()}": "0"}))

@@ -196,3 +196,18 @@ def test_silent_host_is_journaled(home, fake_slurm, monkeypatch, cfg):
     run_pass(load_config())
     recs = open_index(load_config()).records("host_event")
     assert [r["state"] for r in recs] == ["HOST_DOWN", "HOST_BACK"]
+
+
+def test_probe_timeout_drops_a_cut_last_line(cfg, tmp_path, monkeypatch):
+    import os
+
+    from mdwatch.rate import run_probe
+
+    probes = tmp_path / "probes"
+    probes.mkdir()
+    p = probes / "cut"
+    p.write_text("#!/bin/sh\nprintf 'log=/x\\nstep=100\\nstep=12'\nsleep 30\n")
+    os.chmod(p, 0o755)
+    monkeypatch.setenv("MDWATCH_PROBES_DIR", str(probes))
+    monkeypatch.setenv("MDWATCH_PROBE_TIMEOUT", "1")
+    assert run_probe(load_config(), "cut", "progress", [], {}) == [("log", "/x"), ("step", "100")]
