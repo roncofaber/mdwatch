@@ -89,6 +89,11 @@ class Index:
             args.append(limit)
         return [_strip(b) for (b,) in self.db.execute(sql, args)]
 
+    def last_events(self, n: int) -> list[dict]:
+        rows = self.db.execute(
+            "select body from records where kind='job_event' order by ts desc, rowid desc limit ?", (n,))
+        return [_strip(b) for (b,) in reversed(rows.fetchall())]
+
     def latest_event(self, jobid: str) -> dict | None:
         row = self.db.execute(
             "select body from records where kind='job_event' and jobid=?"
