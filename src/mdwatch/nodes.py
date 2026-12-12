@@ -1,9 +1,12 @@
 import shlex
 import subprocess
+import sys
 
 from . import fsutil
 from .attention import epoch
 from .index import open_index
+from .jobs import TERMINAL
+from .journal import Journal
 
 _FIELDS = ("node", "layer", "partition", "recheck", "status", "reason")
 _EVIDENCE = frozenset({"SLOW", "NODE_FAIL"})
@@ -40,34 +43,112 @@ def excluded(cfg) -> tuple[list[dict], str | None]:
     return entries, note
 
 
-def suspects(events: list[dict], excluded: set[str], now: int, days: int) -> list[dict]:
+def _names(e: dict) -> list[str]:
+    return [n.strip() for n in str(e.get("node") or "").split(",") if n.strip()]
+
+
+def _rated(e: dict) -> bool:
+    tags = e.get("tags")
+    tags = tags.split() if isinstance(tags, str) else [str(t) for t in tags or []]
+    return any(t.startswith("rate=") for t in tags)
+
+
+def _healthy_job(node: str, after: int, events: list[dict], by_job: dict[str, list[tuple[int, dict]]],
+                 now: int, window: int | None) -> tuple[str, int] | None:
+    for jobid, evs in by_job.items():
+        start = next(((n, e) for n, e in evs if e.get("state") == "STARTED"), None)
+        if start is None or start[0] <= after or node not in _names(start[1]) or not _rated(start[1]):
+            continue
+        if any(e.get("state") == "SLOW" for _, e in evs):
+            continue
+        finished = next((e for _, e in evs if e.get("state") == "FINISHED"), None)
+        if finished is not None:
+            return jobid, int(epoch(str(finished.get("ts", "")), now))
+        if window is not None and not any(e.get("state") in TERMINAL for _, e in evs):
+            ready = epoch(str(start[1].get("ts", "")), now) + window * 60
+            if now > ready:
+                return jobid, int(ready)
+    return None
+
+
+def analyze(events: list[dict], excluded: set[str], now: int, days: int,
+            clears: list[dict] = (), window: int | None = None) -> dict:
     horizon = now - days * 86400
+    pos = {str(e.get("id")): n for n, e in enumerate(events)}
+    by_job: dict[str, list[tuple[int, dict]]] = {}
+    for n, e in enumerate(events):
+        if e.get("jobid") is not None:
+            by_job.setdefault(str(e["jobid"]), []).append((n, e))
     found: dict[str, dict] = {}
-    for e in events:
+    for n, e in enumerate(events):
         if e.get("state") not in _EVIDENCE or epoch(str(e.get("ts", "")), now) < horizon:
             continue
-        for node in str(e.get("node") or "").split(","):
-            node = node.strip()
-            if not node or node in excluded:
+        for node in _names(e):
+            if node in excluded:
                 continue
-            s = found.setdefault(node, {"node": node, "jobs": [], "states": [], "last_ts": ""})
+            s = found.setdefault(node, {"node": node, "jobs": [], "states": [], "last_ts": "",
+                                        "last_id": "", "evidence": []})
             jobid = str(e.get("jobid"))
             if jobid not in s["jobs"]:
                 s["jobs"].append(jobid)
             if e["state"] not in s["states"]:
                 s["states"].append(e["state"])
             s["last_ts"] = max(s["last_ts"], str(e.get("ts", "")))
-    return sorted(found.values(), key=lambda s: s["last_ts"], reverse=True)
+            s["last_id"] = str(e.get("id"))
+            s["evidence"].append((n, e))
+    live, cleared = [], []
+    for node, s in found.items():
+        evidence = s.pop("evidence")
+        mine = [c for c in clears if c.get("node") == node]
+        manual = mine[-1] if mine else None
+        if manual is not None:
+            upto = manual.get("upto")
+            if upto in pos:
+                evidence = [x for x in evidence if x[0] > pos[upto]]
+            else:
+                evidence = [x for x in evidence if str(x[1].get("ts", "")) > str(manual.get("ts", ""))]
+        if not evidence:
+            cleared.append({"node": node, "by": manual.get("by", ""), "why": manual.get("why", ""),
+                            "ts": manual.get("ts", "")})
+            continue
+        proof = _healthy_job(node, evidence[-1][0], events, by_job, now, window)
+        if proof is not None:
+            cleared.append({"node": node, "by": "auto", "why": f"job {proof[0]} ran at full rate",
+                            "ts": fsutil.iso(proof[1])})
+            continue
+        live.append(s)
+    live.sort(key=lambda s: s["last_ts"], reverse=True)
+    cleared.sort(key=lambda c: c["ts"], reverse=True)
+    return {"suspects": live, "cleared": cleared}
+
+
+def suspects(events: list[dict], excluded: set[str], now: int, days: int) -> list[dict]:
+    return analyze(events, excluded, now, days)["suspects"]
 
 
 def report(cfg, index=None) -> dict:
     index = index or open_index(cfg)
     entries, error = excluded(cfg)
     days = int(cfg.get("slow_memory"))
+    window = int(cfg.get("rate_warmup")) + int(cfg.get("rate_window"))
+    found = analyze(index.records("job_event"), {e["node"] for e in entries}, fsutil.now(), days,
+                    index.records("node_clear"), window)
     return {
         "excluded": entries,
         "excluded_error": error,
-        "suspects": suspects(index.records("job_event"), {e["node"] for e in entries},
-                             fsutil.now(), days),
+        "suspects": found["suspects"],
+        "cleared": found["cleared"],
         "suspect_days": days,
     }
+
+
+def clear(cfg, names: list[str], by: str, why: str) -> int:
+    found = {s["node"]: s["last_id"] for s in report(cfg)["suspects"]}
+    unknown = [n for n in names if n not in found]
+    if unknown:
+        sys.stderr.write(f"mdwatch nodes: not a suspect: {' '.join(unknown)}\n")
+        return 2
+    journal = Journal(cfg.home, str(cfg.get("hostname")))
+    for node in dict.fromkeys(names):
+        journal.append("node_clear", {"node": node, "by": by, "why": why, "upto": found[node]})
+    return 0

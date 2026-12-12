@@ -32,7 +32,12 @@ Usage:
   mdwatch attention ack ID... -m WHY [--by NAME]   close items (ID is JOBID:STATE or host:HOST:HOST_DOWN)
   mdwatch nodes [--json]              nodes on the exclusion list (MDWATCH_EXCLUDED_CMD, TSV lines
                                       NODE LAYER PARTITION RECHECK STATUS REASON) and suspect nodes named
-                                      in SLOW or NODE_FAIL events of the last MDWATCH_SLOW_MEMORY days
+                                      in SLOW or NODE_FAIL events of the last MDWATCH_SLOW_MEMORY days;
+                                      a suspect clears when a later rate= job ran on it without SLOW and
+                                      finished, or has run longer than rate warmup + window; cleared
+                                      nodes are listed
+  mdwatch nodes clear NODE... -m WHY [--by NAME]   clear suspects until a newer SLOW or NODE_FAIL names
+                                      them; a node that is not a suspect exits 2
   mdwatch top [--once] [--json]       one screen: collector health, open attention items, campaigns with
                                       job counts, excluded and suspect nodes (--once is the default)
   mdwatch status [--json]             configuration and scheduler state; --json prints one JSON object

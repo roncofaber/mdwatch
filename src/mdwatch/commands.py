@@ -320,9 +320,26 @@ def _table(rows: list[list[str]]) -> None:
 def cmd_nodes(cfg, args) -> int:
     from . import nodes
 
-    rest, as_json = _split_json(list(args.args))
+    usage = "usage: mdwatch nodes [--json] | clear NODE... -m WHY [--by NAME]\n"
+    argv = list(args.args)
+    if argv and argv[0] == "clear":
+        rest = argv[1:]
+        opts = {}
+        for flag in ("-m", "--by"):
+            if flag in rest:
+                i = rest.index(flag)
+                if i + 1 >= len(rest):
+                    sys.stderr.write(usage)
+                    return 2
+                opts[flag] = rest[i + 1]
+                del rest[i:i + 2]
+        if not rest or not opts.get("-m"):
+            sys.stderr.write(usage)
+            return 2
+        return nodes.clear(cfg, rest, opts.get("--by") or str(cfg.get("user")), opts["-m"])
+    rest, as_json = _split_json(argv)
     if rest:
-        sys.stderr.write("usage: mdwatch nodes [--json]\n")
+        sys.stderr.write(usage)
         return 2
     rep = nodes.report(cfg, open_index(cfg))
     if as_json:
@@ -344,4 +361,8 @@ def cmd_nodes(cfg, args) -> int:
                   for s in rep["suspects"]]])
     else:
         print("  none")
+    if rep["cleared"]:
+        print("cleared")
+        _table([["NODE", "BY", "WHY", "WHEN"],
+                *[[c["node"], c["by"], c["why"], c["ts"]] for c in rep["cleared"]]])
     return 0
