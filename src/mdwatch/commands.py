@@ -1,7 +1,14 @@
+import json
+import os
 import re
+import subprocess
 import sys
+from collections import deque
 
-from . import fsutil, slurm
+from . import __version__, fsutil, lease, slurm
+from .collector import _beat_time
+from .config import SETTINGS
+from .index import open_index
 from .journal import Journal
 
 _JOBID = re.compile(r"[0-9]+(_[0-9]+)?")
@@ -39,3 +46,151 @@ def cmd_cancel(cfg, args) -> int:
     for jid in ids:
         (intent / jid).unlink(missing_ok=True)
     return 1
+
+
+def _split_json(argv: list[str]) -> tuple[list[str], bool]:
+    return [a for a in argv if a != "--json"], "--json" in argv
+
+
+def cmd_events(cfg, args) -> int:
+    rest, as_json = _split_json(list(args.args))
+    if len(rest) > 1 or (rest and not rest[0].isdigit()):
+        sys.stderr.write("usage: mdwatch events [N] [--json]\n")
+        return 2
+    n = int(rest[0]) if rest else 10
+    events = open_index(cfg).events()
+    events = events[-n:] if n > 0 else []
+    if as_json:
+        print(json.dumps(events))
+        return 0
+    for e in events:
+        extra = str(e.get("elapsed", ""))
+        if e.get("exitcode") not in (None, "", "0:0"):
+            extra += f" exit {e['exitcode']}"
+        print(f"{e.get('timestamp', '')}  {e.get('state', '')!s:<13} job {e.get('jobid', '')!s:<12} "
+              f"{e.get('name', '')!s:<24} {extra}")
+    return 0
+
+
+def _tail(path: str, lines: int) -> str | None:
+    if not path:
+        return None
+    try:
+        with open(path, errors="replace") as f:
+            return "".join(deque(f, maxlen=lines)) if lines > 0 else ""
+    except OSError:
+        return None
+
+
+def cmd_show(cfg, args) -> int:
+    rest, as_json = _split_json(list(args.args))
+    if not rest or len(rest) > 2 or (len(rest) == 2 and not rest[1].isdigit()):
+        sys.stderr.write("usage: mdwatch show JOBID [LINES] [--json]\n")
+        return 2
+    jobid, lines = rest[0], int(rest[1]) if len(rest) == 2 else 40
+    event = open_index(cfg).latest_event(jobid)
+    workdir, stdout, stderr = slurm.sacct_paths(cfg, jobid)
+    tails = [(p, _tail(p, lines)) for p in (stdout, stderr)]
+    if as_json:
+        print(json.dumps({
+            "event": event, "workdir": workdir,
+            "stdout": {"path": stdout, "tail": tails[0][1]},
+            "stderr": {"path": stderr, "tail": tails[1][1]},
+        }))
+        return 0
+    print(json.dumps(event, indent=2) if event else f"no mdwatch event for job {jobid}")
+    print(f"workdir: {workdir or '?'}")
+    for path, text in tails:
+        if text is None:
+            continue
+        print(f"--- tail -n {lines} {path}")
+        sys.stdout.write(text)
+    return 0
+
+
+def _scheduler() -> str:
+    def ok(cmd: list[str]) -> subprocess.CompletedProcess | None:
+        try:
+            return subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+    cron = ok(["crontab", "-l"])
+    if cron and "# MDWATCH" in cron.stdout:
+        return "cron"
+    timer = ok(["systemctl", "--user", "is-enabled", "mdwatch.timer"])
+    return "systemd-timer" if timer and timer.returncode == 0 else "none"
+
+
+def _hosts(cfg, now: int) -> list[dict]:
+    out = []
+    for path in sorted((cfg.home / "hosts").glob("*")):
+        if path.is_file() and not path.name.endswith(".alerted") and not path.name.startswith("."):
+            out.append({"host": path.name, "age_min": (now - _beat_time(path)) // 60})
+    return out
+
+
+def _known_jobs(cfg) -> int:
+    try:
+        return len(json.loads((cfg.home / "collector" / "state.json").read_text())["jobs"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
+
+
+def _warnings(cfg) -> list[str]:
+    try:
+        return (cfg.home / "logs" / "warnings.log").read_text(errors="replace").splitlines()[-5:]
+    except OSError:
+        return []
+
+
+def _hooks_active(cfg) -> int:
+    try:
+        return sum(1 for p in cfg.hooks_dir.iterdir() if p.is_file() and os.access(p, os.X_OK))
+    except OSError:
+        return 0
+
+
+def _index_where(cfg) -> str:
+    db = open_index(cfg).db
+    file = db.execute("pragma database_list").fetchone()[2]
+    return file or "in memory"
+
+
+def cmd_status(cfg, args) -> int:
+    now = fsutil.now()
+    cur = lease.read_lease(cfg.home)
+    held = None if cur is None else {"host": cur.host, "epoch": cur.epoch, "expires_in": cur.expires - now}
+    hosts, warnings = _hosts(cfg, now), _warnings(cfg)
+    index, scheduler, hooks = _index_where(cfg), _scheduler(), _hooks_active(cfg)
+    clusters = str(cfg.get("clusters")) or "local"
+    if "--json" in args.args:
+        print(json.dumps({
+            "version": __version__, "user": cfg.get("user"), "clusters": clusters, "home": str(cfg.home),
+            "hooks_active": hooks, "scheduler": scheduler, "hosts": hosts, "warnings": warnings,
+            "known_jobs": _known_jobs(cfg), "lease": held, "index": index,
+            "settings": {k: {"value": cfg.values[k], "source": cfg.sources[k]} for k in SETTINGS},
+        }))
+        return 0
+    print(f"mdwatch {__version__}")
+    print(f"  user:        {cfg.get('user')}")
+    print(f"  clusters:    {clusters}")
+    print(f"  ntfy topic:  {cfg.get('ntfy_topic') or 'disabled'}")
+    print(f"  state dir:   {cfg.home}")
+    print(f"  hooks dir:   {cfg.hooks_dir} ({hooks} active)")
+    print(f"  scheduler:   {scheduler if scheduler != 'none' else 'none (run: mdwatch install)'}")
+    if (cfg.home / "hosts").is_dir():
+        print("  hosts:       " + "".join(f"{h['host']} ({h['age_min']} min ago) " for h in hosts))
+    if held is None:
+        print("  lease:       none")
+    else:
+        print(f"  lease:       {held['host']} (epoch {held['epoch']}, expires in {held['expires_in']} s)")
+    print(f"  index:       {index}")
+    changed = [k for k in SETTINGS if cfg.sources[k] != "default"]
+    if changed:
+        print("  settings:    " + ", ".join(f"{k}={cfg.values[k]} ({cfg.sources[k]})" for k in changed))
+    if warnings:
+        print(f"  warnings (last 5 of {cfg.home / 'logs' / 'warnings.log'}):")
+        for w in warnings:
+            print(f"    {w}")
+    return 0

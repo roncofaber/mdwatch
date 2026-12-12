@@ -79,7 +79,28 @@ def cmd_cancel(cfg, args: argparse.Namespace) -> int:
     return run(cfg, args)
 
 
+def cmd_events(cfg, args: argparse.Namespace) -> int:
+    from mdwatch.commands import cmd_events as run
+
+    return run(cfg, args)
+
+
+def cmd_show(cfg, args: argparse.Namespace) -> int:
+    from mdwatch.commands import cmd_show as run
+
+    return run(cfg, args)
+
+
+def cmd_status(cfg, args: argparse.Namespace) -> int:
+    from mdwatch.commands import cmd_status as run
+
+    return run(cfg, args)
+
+
 COMMANDS = {
+    "events": cmd_events,
+    "show": cmd_show,
+    "status": cmd_status,
     "watch": cmd_watch,
     "wait": cmd_wait,
     "cancel": cmd_cancel,
