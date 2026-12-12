@@ -69,3 +69,64 @@ def test_nodes_cli_survives_failing_cmd(tmp_path, monkeypatch, run):
 def test_suspects_event_without_ts():
     got = nodes.suspects([{"id": "x", "jobid": "1", "state": "SLOW", "node": "a"}], set(), T0, 14)
     assert [s["node"] for s in got] == ["a"]
+
+
+def started(jobid, t, node, tags="rate=10"):
+    return {**ev(jobid, "STARTED", t, node), "tags": tags}
+
+
+def split(evs, now=T0 + 10_000, clears=()):
+    got = nodes.analyze(evs, set(), now, 14, clears, 30)
+    return [s["node"] for s in got["suspects"]], got["cleared"]
+
+
+def test_rated_job_finished_without_slow_clears_suspect():
+    evs = [ev("1", "SLOW", 10, "a,b"), started("2", 20, "a"), ev("2", "FINISHED", 90, "a")]
+    sus, cleared = split(evs)
+    assert sus == ["b"]
+    assert cleared == [{"node": "a", "by": "auto", "why": "job 2 ran at full rate",
+                        "ts": iso(T0 + 90)}]
+
+
+def test_running_rated_job_clears_after_warmup_plus_window():
+    evs = [ev("1", "SLOW", 10, "a"), started("2", 20, "a")]
+    assert split(evs, now=T0 + 20 + 30 * 60 + 1)[0] == []
+    assert split(evs, now=T0 + 20 + 30 * 60 - 1)[0] == ["a"]
+
+
+def test_unrated_or_slow_job_does_not_clear():
+    unrated = [ev("1", "SLOW", 10, "a"), started("2", 20, "a", ""), ev("2", "FINISHED", 90, "a")]
+    assert split(unrated)[0] == ["a"]
+    slow = [ev("1", "SLOW", 10, "a"), started("2", 20, "a"), ev("2", "SLOW", 50, "a"),
+            ev("2", "FINISHED", 90, "a")]
+    assert split(slow)[0] == ["a"]
+    earlier = [started("2", 5, "a"), ev("2", "FINISHED", 8, "a"), ev("1", "SLOW", 10, "a")]
+    assert split(earlier)[0] == ["a"]
+
+
+def clear_rec(node, upto, t):
+    return {"id": f"c{node}{t}", "ts": iso(T0 + t), "kind": "node_clear", "node": node,
+            "by": "me", "why": "swapped", "upto": upto}
+
+
+def test_manual_clear_hides_node_until_new_evidence():
+    evs = [ev("1", "SLOW", 10, "a,b")]
+    clears = [clear_rec("a", "1:SLOW:10", 20)]
+    sus, cleared = split(evs, clears=clears)
+    assert sus == ["b"]
+    assert cleared == [{"node": "a", "by": "me", "why": "swapped", "ts": iso(T0 + 20)}]
+    evs.append(ev("3", "SLOW", 30, "a"))
+    assert split(evs, clears=clears) == (["a", "b"], [])
+
+
+def test_clear_cli_journals_per_node_and_rejects_non_suspect(cfg, journal, run, home):
+    r = run("nodes", "clear", "a", "-m", "why")
+    assert r.returncode == 2 and not list(home.glob("journal/*/*.ndjson"))
+    journal.append("job_event", {"jobid": "1", "state": "SLOW", "node": "a,b"}, id="e1")
+    r = run("nodes", "clear", "a", "-m", "swapped", "--by", "me")
+    assert r.returncode == 0, r.stderr
+    out = json.loads(run("nodes", "--json").stdout)
+    assert [s["node"] for s in out["suspects"]] == ["b"]
+    assert [(c["node"], c["by"], c["why"]) for c in out["cleared"]] == [("a", "me", "swapped")]
+    assert run("nodes", "clear", "a", "-m", "again").returncode == 2
+    assert run("nodes", "clear", "b").returncode == 2
