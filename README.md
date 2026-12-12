@@ -179,6 +179,7 @@ MDWATCH_EVENT_DAYS=60       # delete older event files
 MDWATCH_HOST_STALE=15       # HOST_DOWN after this many minutes without a pass from a host; 0 = off
 MDWATCH_ATTENTION_TIMEOUT=30  # minutes after which an open attention item is ESCALATED
 MDWATCH_ATTENTION_DAYS=14      # attention items whose last event is older are not listed
+MDWATCH_EXCLUDED_CMD=         # command printing the excluded nodes as TSV (NODE LAYER PARTITION RECHECK STATUS REASON), run by `mdwatch nodes` with MDWATCH_PROBE_TIMEOUT
 MDWATCH_HOOK_TIMEOUT=30     # seconds a hook may run
 MDWATCH_WAIT_INTERVAL=20    # seconds between checks in mdwatch wait
 MDWATCH_INTERVAL=60         # seconds between polls of mdwatch daemon; the collector lease lasts three times this

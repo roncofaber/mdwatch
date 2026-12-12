@@ -40,6 +40,7 @@ SETTINGS: dict[str, tuple[type, object]] = {
     "keep_hours": (int, 48),
     "event_days": (int, 60),
     "slow_check": (str, ""),
+    "excluded_cmd": (str, ""),
     "wait_interval": (int, 20),
     "interval": (int, 60),
     "lease_settle": (int, 2),

@@ -316,3 +316,39 @@ def cmd_attention(cfg, args) -> int:
             closed = f"  closed by {c['by']}: {c['why']}" if "by" in c else f"  closed by {c['event']}"
         print(f"{i['id']}  {i['state']}  {i['name']}  since {i['first_ts']}  x{i['count']}{flag}{closed}")
     return 0
+
+
+def _table(rows: list[list[str]]) -> None:
+    widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+    for r in rows:
+        print("  ".join(c.ljust(w) for c, w in zip(r, widths, strict=True)).rstrip())
+
+
+def cmd_nodes(cfg, args) -> int:
+    from . import nodes
+
+    rest, as_json = _split_json(list(args.args))
+    if rest:
+        sys.stderr.write("usage: mdwatch nodes [--json]\n")
+        return 2
+    rep = nodes.report(cfg, open_index(cfg))
+    if as_json:
+        print(json.dumps(rep))
+        return 0
+    if rep["excluded_error"]:
+        print(f"warning: {rep['excluded_error']}")
+    print("excluded")
+    if rep["excluded"]:
+        _table([["NODE", "LAYER", "PARTITION", "RECHECK", "STATUS", "REASON"],
+                *[[e["node"], e["layer"], e["partition"], e["recheck"], e["status"], e["reason"]]
+                  for e in rep["excluded"]]])
+    else:
+        print("  none")
+    print(f"suspects (SLOW or NODE_FAIL in the last {rep['suspect_days']} days)")
+    if rep["suspects"]:
+        _table([["NODE", "JOBS", "EVENTS", "LAST"],
+                *[[s["node"], ",".join(s["jobs"]), ",".join(s["states"]), s["last_ts"]]
+                  for s in rep["suspects"]]])
+    else:
+        print("  none")
+    return 0

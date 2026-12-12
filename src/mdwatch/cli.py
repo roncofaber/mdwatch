@@ -30,6 +30,9 @@ Usage:
                                       escalated after MDWATCH_ATTENTION_TIMEOUT minutes, items whose last
                                       event is older than MDWATCH_ATTENTION_DAYS days are not listed
   mdwatch attention ack ID... -m WHY [--by NAME]   close items (ID is JOBID:STATE or host:HOST:HOST_DOWN)
+  mdwatch nodes [--json]              nodes on the exclusion list (MDWATCH_EXCLUDED_CMD, TSV lines
+                                      NODE LAYER PARTITION RECHECK STATUS REASON) and suspect nodes named
+                                      in SLOW or NODE_FAIL events of the last MDWATCH_SLOW_MEMORY days
   mdwatch status [--json]             configuration and scheduler state; --json prints one JSON object
   mdwatch cancel JOBID... -m WHY      record why, then scancel: the CANCELLED event carries the reason and
                                       wait reports CANCELLED_EXPECTED, which does not count as a failure
@@ -112,6 +115,12 @@ def cmd_attention(cfg, args: argparse.Namespace) -> int:
     return run(cfg, args)
 
 
+def cmd_nodes(cfg, args: argparse.Namespace) -> int:
+    from mdwatch.commands import cmd_nodes as run
+
+    return run(cfg, args)
+
+
 def cmd_status(cfg, args: argparse.Namespace) -> int:
     from mdwatch.commands import cmd_status as run
 
@@ -145,6 +154,7 @@ COMMANDS = {
     "status": cmd_status,
     "campaign": cmd_campaign,
     "attention": cmd_attention,
+    "nodes": cmd_nodes,
     "watch": cmd_watch,
     "wait": cmd_wait,
     "cancel": cmd_cancel,
