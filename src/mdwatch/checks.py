@@ -1,4 +1,6 @@
 import os
+import shlex
+import subprocess
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -63,6 +65,23 @@ def _submit_epoch(submitted: str) -> int | None:
         return None
 
 
+def run_check(setting: str, jobid: str) -> str | None:
+    try:
+        cmd = shlex.split(setting)
+    except ValueError:
+        return None
+    if not cmd:
+        return None
+    try:
+        p = subprocess.run([*cmd, jobid], capture_output=True, text=True, errors="replace",
+                           timeout=120, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if p.returncode != 0:
+        return None
+    return "; ".join([ln for ln in p.stdout.splitlines() if ln][:20])
+
+
 def check_pending(ctx: Ctx, row: QueueRow, js: "JobState", prev: str | None) -> None:
     jobid, reason, tags = row.jobid, row.reason, js.tags
     if reason.startswith("DependencyNeverSatisfied") and "depnever" not in js.flags:
@@ -84,23 +103,32 @@ def check_pending(ctx: Ctx, row: QueueRow, js: "JobState", prev: str | None) -> 
         return
     if reason in ("Dependency", "BeginTime"):
         js.pend_since = None
+        js.pend_at = None
         return
     if js.pend_since is None:
         js.pend_since = ctx.now
         if not prev:
             js.pend_since = _submit_epoch(row.submitted) or ctx.now
-    if ctx.now - js.pend_since < secs or "pend" in js.flags:
+    if ctx.now - js.pend_since < secs:
         return
+    repeat = js.pend_at is not None
+    if repeat:
+        every = float(ctx.cfg.get("pend_repeat"))
+        if every <= 0 or ctx.now - js.pend_at < every * 3600:
+            return
     waited = (ctx.now - js.pend_since) // 60
     ahead = own_jobs_ahead(ctx.cfg, jobid) if reason == "Priority" else []
     note = f"; behind your own {','.join(ahead)} (lower them: scontrol update JobId={ahead[0]} Nice=100)" if ahead else ""
+    where = run_check(str(ctx.cfg.get("pend_check")), jobid) or ""
     _announce(ctx, jobid, js, row.name, "PENDING_TOO_LONG", {
         "reason": reason, "pending_hours": str(waited // 60), "pending_minutes": str(waited),
         "submitted": row.submitted, "timelimit": row.limit, "workdir": row.workdir,
-        "ahead_own": ",".join(ahead), "tags": tags_str(tags)})
+        "ahead_own": ",".join(ahead), "pend_check": where, "repeat": str(int(repeat)),
+        "tags": tags_str(tags)})
     ctx.emit.notify(jobid, row.name, "PENDING_TOO_LONG",
-                    f"pending {waited // 60}h{waited % 60}m: {reason.split(',')[0]}{note}", tags)
-    js.flags.add("pend")
+                    f"pending {waited // 60}h{waited % 60}m: {reason.split(',')[0]}{note}"
+                    f"{' | ' + where if where else ''}", tags)
+    js.pend_at = ctx.now
 
 
 def _recent_file(path: str, depth: int, cutoff: float) -> bool:

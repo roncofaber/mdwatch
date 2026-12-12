@@ -107,7 +107,8 @@ def test_migrate_reads_both_known_jobs_formats(cfg, legacy, sched, tmp_path, new
         "1100": "RUNNING", "1101": "FINISHED", "1102": "PENDING", "1103": "RUNNING"}
     j = jobs["1102"]
     assert (j.flags, j.tags, j.pend_since, j.rate, j.slow_at, j.counts) == (
-        {"pend", "slow"}, ["stall=5", "rate=2"], 90, ("/w/log.lammps", 1000, 500), 1234, {"SLOW": 1})
+        {"slow"}, ["stall=5", "rate=2"], 90, ("/w/log.lammps", 1000, 500), 1234, {"SLOW": 1})
+    assert j.pend_at is not None and jobs["1100"].pend_at is None
     assert jobs["1100"].rate is None and jobs["1100"].pend_since is None and jobs["1103"].pend_since is None
 
 

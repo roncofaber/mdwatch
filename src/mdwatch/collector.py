@@ -33,7 +33,7 @@ RUNNING_STATES = frozenset({"RUNNING", "COMPLETING", "SUSPENDED", "STAGE_OUT", "
 PENDING_EVENTS = frozenset({"SUBMITTED", "REQUEUED", "PENDING_TOO_LONG", "DEPENDENCY_NEVER_SATISFIED"})
 SPELL_FLAGS = {
     "NEAR_TIMEOUT": "near", "STALLED": "stall", "SHORT_OF_TARGET": "short",
-    "PENDING_TOO_LONG": "pend", "DEPENDENCY_NEVER_SATISFIED": "depnever",
+    "DEPENDENCY_NEVER_SATISFIED": "depnever",
 }
 PROBE_RESERVED = frozenset({"timestamp", "cluster", "user", "jobid", "name", "state", "tags"})
 
@@ -47,6 +47,7 @@ class JobState:
     pend_since: int | None = None
     rate: tuple[str, int, int] | None = None
     slow_at: int | None = None
+    pend_at: int | None = None
     paths: tuple[str, str] | None = None
     counts: dict[str, int] = field(default_factory=dict)
 
@@ -68,12 +69,19 @@ def _from_json(data: dict) -> CollectorState:
     for jid, j in data["jobs"].items():
         rate = j.get("rate")
         paths = j.get("paths")
+        flags = set(j.get("flags", []))
+        pend_at = None if j.get("pend_at") is None else int(j["pend_at"])
+        if "pend" in flags:
+            flags.discard("pend")
+            if pend_at is None:
+                pend_at = int(j["time"])
         jobs[str(jid)] = JobState(
-            state=str(j["state"]), flags=set(j.get("flags", [])), time=int(j["time"]),
+            state=str(j["state"]), flags=flags, time=int(j["time"]),
             tags=[str(t) for t in j.get("tags", [])],
             pend_since=None if j.get("pend_since") is None else int(j["pend_since"]),
             rate=None if rate is None else (str(rate[0]), int(rate[1]), int(rate[2])),
             slow_at=None if j.get("slow_at") is None else int(j["slow_at"]),
+            pend_at=pend_at,
             paths=None if paths is None else (str(paths[0]), str(paths[1])),
             counts={str(k): int(v) for k, v in j.get("counts", {}).items()},
         )
@@ -117,11 +125,13 @@ def _seed(index: Index, now: int, keep_hours: int | None) -> CollectorState:
         s = str(ev.get("state"))
         js.counts[s] = js.counts.get(s, 0) + 1
         if s in ("STARTED", "REQUEUED"):
-            js.flags, js.slow_at = set(), None
+            js.flags, js.slow_at, js.pend_at = set(), None, None
         elif s in SPELL_FLAGS:
             js.flags.add(SPELL_FLAGS[s])
         elif s == "SLOW":
             js.slow_at = _epoch(str(ev.get("timestamp", "")))
+        elif s == "PENDING_TOO_LONG":
+            js.pend_at = _epoch(str(ev.get("timestamp", "")))
     return st
 
 
@@ -147,6 +157,7 @@ def save_state(home: Path, st: CollectorState) -> None:
             jid: {
                 "state": j.state, "flags": sorted(j.flags), "time": j.time, "tags": j.tags,
                 "pend_since": j.pend_since, "rate": j.rate, "slow_at": j.slow_at,
+                "pend_at": j.pend_at,
                 "paths": j.paths, "counts": j.counts,
             }
             for jid, j in st.jobs.items()
@@ -283,7 +294,7 @@ def _queue_job(ctx: Ctx, row) -> None:
         elif prev == "RUNNING":
             _announce(ctx, jobid, js, row.name, "REQUEUED", {"workdir": row.workdir, "tags": tags_str(tags)})
             ctx.emit.notify(jobid, row.name, "REQUEUED", "", tags)
-            js.flags, js.pend_since, js.rate, js.slow_at = set(), None, None, None
+            js.flags, js.pend_since, js.rate, js.slow_at, js.pend_at = set(), None, None, None, None
         state = "PENDING"
         js.state = state
         check_pending(ctx, row, js, prev)
@@ -297,6 +308,7 @@ def _queue_job(ctx: Ctx, row) -> None:
             ctx.emit.notify(jobid, row.name, "STARTED", detail, tags + (["notify=high"] if before else []))
         state = "RUNNING"
         js.state = state
+        js.pend_at = None
         check_running(ctx, row, js)
     js.state = state
     js.time = now
