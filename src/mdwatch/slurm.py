@@ -45,7 +45,7 @@ class SacctRow:
 
 
 def to_seconds(s: str) -> int:
-    if not s[:1].isdigit():
+    if not s[:1].isdecimal():
         return 0
     d = 0
     if "-" in s:
@@ -63,7 +63,7 @@ def to_seconds(s: str) -> int:
 
 
 def _num(s: str) -> int:
-    return int(s) if s.isdigit() else 0
+    return int(s) if s.isdecimal() else 0
 
 
 def canonical_state(s: str) -> str:

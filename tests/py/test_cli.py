@@ -51,3 +51,11 @@ def test_bare_old_python_is_refused_not_traceback():
     )
     assert r.returncode == 2
     assert "needs Python 3.12" in r.stderr
+
+
+def test_shim_skips_a_python_older_than_3_12(run, tmp_path, monkeypatch):
+    old = tmp_path / "old-python"
+    old.write_text("#!/bin/sh\nexit 1\n")
+    old.chmod(0o755)
+    monkeypatch.setenv("MDWATCH_PYTHON", str(old))
+    assert run("version").stdout == "mdwatch 1.0.0\n"

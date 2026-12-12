@@ -26,7 +26,7 @@ Everything lives under `~/.mdwatch` (override with `MDWATCH_HOME`):
 
 Only one collector runs at a time. Each `mdwatch watch` pass tries to take a lease (`lease` holds `host`, `pid`, `epoch` and `expires`); the holder polls and the other login nodes stand by until the lease expires, so events are not duplicated and a second login node takes over when the first goes down. `mdwatch status --json` shows the current `lease`.
 
-The journal is the source of truth. A per-node SQLite index of it, kept under `/tmp` (set `MDWATCH_INDEX` to move it), answers `events`, `show` and `wait` quickly and is rebuilt from the journal whenever it is missing. `wait` runs on compute nodes too: it reads the shared journal and events, so a job can wait for another job without a login node.
+The journal is the source of truth. A per-node SQLite index of it, kept under `/tmp` (set `MDWATCH_INDEX` to move it), answers `events` and `show` quickly and is rebuilt from the journal whenever it is missing. `wait` does not use the index: it reads the shared event files and `sacct`, so it runs on compute nodes too and a job can wait for another job without a login node.
 
 ## Upgrading from 0.x
 
@@ -34,8 +34,8 @@ Version 0.15.0 is the last bash release (branch `v0`). To move an account from 0
 
 1. Clone 1.0 beside 0.x, for example into `<share>/mdwatch1`.
 2. Do not run `install` on a migrating account: it would point the link and the timer at 1.0 with empty state, and 1.0 would announce every known job again.
-3. Run `<share>/mdwatch1/bin/mdwatch migrate`. It copies the events, job state, hooks, probes and settings of `~/.local/state/mdwatch` and `~/.config/mdwatch` into `~/.mdwatch`, points the timer at 1.0 and writes the marker `~/.local/state/mdwatch/migrated`. The 0.x `mdwatch` on your PATH and any running 0.x `wait` then forward to 1.0. `~/.local/bin/mdwatch` is not changed. `--from DIR` names a 0.x state directory other than `~/.local/state/mdwatch`, and `--force` repeats a migration.
-4. `mdwatch migrate --back` removes the marker and points the timer at the 0.x script again. All state is kept; events written since the migration stay in `~/.mdwatch` and 0.x does not see them.
+3. Run `<share>/mdwatch1/bin/mdwatch migrate`. It copies the events, job state, hooks, probes and settings of `~/.local/state/mdwatch` and `~/.config/mdwatch` into `~/.mdwatch`, points the timer at 1.0 and writes the marker `~/.local/state/mdwatch/migrated` (and `~/.mdwatch/migrated`, so a 0.x `mdwatch` called from a 1.0 hook forwards too). It then holds the 0.x lock for twice the `interval` setting so a 0.x timer on another login node, which may not see the marker yet, cannot run a pass. The 0.x `mdwatch` on your PATH and any running 0.x `wait` then forward to 1.0. `~/.local/bin/mdwatch` is not changed. `--from DIR` names a 0.x state directory other than `~/.local/state/mdwatch`, and `--force` repeats a migration.
+4. `mdwatch migrate --back` removes the marker and points the timer at the 0.x script again. All state is kept; events written since the migration stay in `~/.mdwatch` and 0.x does not see them. 0.x resumes from its migration-time state, so jobs that changed under 1.0 are announced again. A 1.0 `wait` that is already running stays on 1.0 and still finishes through `sacct`.
 
 ## Commands
 

@@ -12,6 +12,7 @@ from pathlib import Path
 from . import fsutil, scheduler
 from .collector import TERMINAL, CollectorState, JobState, save_state
 from .config import SETTINGS, Config, _unquote
+from .index import open_index
 from .journal import RESERVED, Journal
 from .slurm import canonical_state
 
@@ -43,6 +44,10 @@ def _legacy_lock(legacy_state: Path):
         yield
     finally:
         os.close(fd)
+
+
+def _settle(seconds: int) -> None:
+    time.sleep(seconds)
 
 
 def _read(path: Path) -> str:
@@ -146,14 +151,32 @@ def _job_files(legacy_state: Path, jid: str, js: JobState) -> None:
         js.paths = (out, err)
 
 
+def _merge_index_counts(cfg: Config, counts: dict[str, dict[str, int]]) -> None:
+    idx = open_index(cfg)
+    idx.refresh(cfg.home)
+    seen: dict[str, dict[str, int]] = {}
+    for ev in idx.events():
+        by_state = seen.setdefault(str(ev.get("jobid")), {})
+        state = str(ev.get("state"))
+        by_state[state] = by_state.get(state, 0) + 1
+    for jid, by_state in seen.items():
+        merged = counts.setdefault(jid, {})
+        for state, n in by_state.items():
+            merged[state] = max(merged.get(state, 0), n)
+
+
 def _build_state(cfg: Config, legacy_state: Path, counts: dict[str, dict[str, int]],
-                 report: list[str]) -> None:
+                 report: list[str], force: bool = False) -> None:
     now = fsutil.now()
     jobs, old = _known_jobs(legacy_state, now)
+    if force:
+        _merge_index_counts(cfg, counts)
     for jid, js in jobs.items():
         js.counts = counts.get(jid, {})
         if jid not in old:
             _job_files(legacy_state, jid, js)
+            if "slow" in js.flags and js.slow_at is None:
+                js.slow_at = now
     st = CollectorState(jobs=jobs)
     for line in _read(legacy_state / "slow_nodesets").splitlines():
         t, _, rest = line.partition("|")
@@ -230,7 +253,7 @@ def migrate(cfg: Config, legacy_state: Path, legacy_config: Path, bin_path: Path
         if (cfg.home / "collector" / "state.json").exists() and not force:
             raise MigrateError(f"{cfg.home} already holds 1.0 state; use --force to redo the migration")
         counts = _copy_events(cfg, legacy_state, report)
-        _build_state(cfg, legacy_state, counts, report)
+        _build_state(cfg, legacy_state, counts, report, force)
         (cfg.home / "logs").mkdir(parents=True, exist_ok=True)
         _copy_new(legacy_state / "intent", cfg.home / "intent")
         warnings = legacy_state / "warnings.log"
@@ -242,11 +265,15 @@ def migrate(cfg: Config, legacy_state: Path, legacy_config: Path, bin_path: Path
         report.append(f"hooks: {hooks} copied; probes: {probes} copied (existing files kept)")
         _write_toml(cfg, legacy_config, report)
         _remember_legacy(cfg, legacy_state, legacy_config, bin_path)
+        fsutil.atomic_write(legacy_state / "migrated", f"{bin_path}\n")
+        fsutil.atomic_write(cfg.home / "migrated", f"{bin_path}\n")
         try:
             report.append(scheduler.install(cfg, bin_path))
         except scheduler.NoScheduler as e:
             report.append(f"scheduler: {e}")
-        fsutil.atomic_write(legacy_state / "migrated", f"{bin_path}\n")
+        wait = 2 * int(cfg.get("interval"))
+        sys.stderr.write(f"waiting {wait}s for other login nodes to see the switch\n")
+        _settle(wait)
     report.append(f"0.x now forwards to {bin_path}; the legacy state in {legacy_state} is kept; "
                   "undo with: mdwatch migrate --back")
     return report
@@ -274,6 +301,7 @@ def migrate_back(cfg: Config) -> list[str]:
     report: list[str] = []
     with _legacy_lock(legacy_state):
         (legacy_state / "migrated").unlink(missing_ok=True)
+        (cfg.home / "migrated").unlink(missing_ok=True)
         if legacy_bin and os.access(legacy_bin, os.X_OK):
             try:
                 report.append(scheduler.install(cfg, Path(legacy_bin)))
@@ -306,8 +334,13 @@ def cmd_migrate(cfg: Config, args) -> int:
         sys.stderr.write(f"mdwatch: {e}\n")
         return 1
     except OSError as e:
-        sys.stderr.write(f"mdwatch migrate: failed: {e}; nothing was switched (the 0.x install is still active). "
-                         "Fix it and rerun, adding --force if collector/state.json exists.\n")
+        if (legacy_state / "migrated").exists():
+            sys.stderr.write(f"mdwatch migrate: failed: {e}; the switch marker is already written, so 0.x forwards "
+                             "to 1.0 but the scheduler was not installed. Run mdwatch install, or undo with "
+                             "mdwatch migrate --back.\n")
+        else:
+            sys.stderr.write(f"mdwatch migrate: failed: {e}; nothing was switched (the 0.x install is still active). "
+                             "Fix it and rerun, adding --force if collector/state.json exists.\n")
         return 1
     for line in lines:
         print(line)

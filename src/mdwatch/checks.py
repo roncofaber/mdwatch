@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from . import fsutil
+from . import fsutil, lease
 from .config import Config
 from .emit import Emitter
 from .slurm import (
@@ -20,15 +20,35 @@ if TYPE_CHECKING:
     from .collector import CollectorState, JobState
 
 
+class LeaseLost(Exception):
+    def __init__(self, host: str):
+        super().__init__(host)
+        self.host = host
+
+
 @dataclass
 class Ctx:
     cfg: Config
     st: "CollectorState"
     emit: Emitter
     now: int
+    held: lease.Lease | None = None
+    checked: bool = False
+
+    def new_job(self) -> None:
+        self.checked = False
+
+    def check_lease(self, fresh: bool = False) -> None:
+        if self.held is None or (self.checked and not fresh):
+            return
+        current = lease.read_lease(self.cfg.home)
+        self.checked = True
+        if current is not None and (current.host, current.epoch) != (self.held.host, self.held.epoch):
+            raise LeaseLost(current.host)
 
 
 def _announce(ctx: Ctx, jobid: str, js: "JobState", name: str, state: str, fields: dict[str, str]) -> None:
+    ctx.check_lease()
     n = js.counts.get(state, 0) + 1
     ctx.emit.emit(jobid, name, state, n, fields)
     js.counts[state] = n
@@ -127,7 +147,7 @@ def check_running(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
     jobid, tags, flags = row.jobid, js.tags, js.flags
     e, limit = to_seconds(row.elapsed), to_seconds(row.limit)
     warn = tag_value(tags, "walltime_warn")
-    if warn != "off" and not warn.isdigit():
+    if warn != "off" and not warn.isdecimal():
         warn = str(ctx.cfg.get("walltime_warn"))
     if warn != "off" and limit > 0 and "near" not in flags and e * 100 // limit >= int(warn):
         _announce(ctx, jobid, js, row.name, "NEAR_TIMEOUT", {
@@ -136,7 +156,7 @@ def check_running(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
         ctx.emit.notify(jobid, row.name, "NEAR_TIMEOUT", f"at {row.elapsed} of {row.limit}", tags)
         flags.add("near")
     stall_s = tag_value(tags, "stall") or str(ctx.cfg.get("stall_minutes"))
-    if stall_s.isdigit() and int(stall_s) > 0 and e > int(stall_s) * 60:
+    if stall_s.isdecimal() and int(stall_s) > 0 and e > int(stall_s) * 60:
         stall = int(stall_s)
         if _job_active(ctx, jobid, js, row.workdir, stall):
             flags.discard("stall")

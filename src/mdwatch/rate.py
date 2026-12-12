@@ -126,7 +126,7 @@ def check_rate(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
             elif k == "stop_after":
                 stop_after = v
             extra.append((k, v))
-    if not log or not step_s.isdigit():
+    if not log or not step_s.isdecimal():
         return
     step = int(step_s)
     js.rate = (log, now, step)
@@ -159,11 +159,11 @@ def check_rate(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
                             f"{'; suspects: ' + suspects if suspects else ''}{checked}", ntags)
             js.slow_at = now
 
-    if target_tag.isdigit():
+    if target_tag.isdecimal():
         target = target_tag
-    if want_target and target.isdigit() and int(target) > step:
+    if want_target and target.isdecimal() and int(target) > step:
         left = limit - e if limit > 0 else None
-        if stop_after.isdigit() and (left is None or int(stop_after) - e < left):
+        if stop_after.isdecimal() and (left is None or int(stop_after) - e < left):
             left = int(stop_after) - e
         if left is not None and left > 0:
             projected = int(step + rate * left)

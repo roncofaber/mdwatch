@@ -27,7 +27,7 @@ def read_lease(home: Path) -> Lease | None:
         return Lease(str(data["host"]), int(data["pid"]), int(data["epoch"]), int(data["expires"]))
     except FileNotFoundError:
         return None
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (OSError, ValueError, OverflowError, KeyError, TypeError, AttributeError):
         print(f"mdwatch: unreadable lease file {path}", file=sys.stderr)
         return None
 

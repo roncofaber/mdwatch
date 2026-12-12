@@ -73,6 +73,13 @@ def legacy(tmp_path):
     return state
 
 
+@pytest.fixture(autouse=True)
+def settled(monkeypatch):
+    waits = []
+    monkeypatch.setattr(migrate_mod, "_settle", waits.append)
+    return waits
+
+
 @pytest.fixture
 def newbin(tmp_path):
     p = tmp_path / "new-mdwatch"
@@ -201,3 +208,50 @@ def test_migrate_reports_an_os_error_and_a_flaky_crontab_is_not_overwritten(
     monkeypatch.setattr(migrate_mod, "migrate", lambda *a, **k: (_ for _ in ()).throw(OSError(28, "No space left")))
     assert main(["migrate", "--from", str(legacy)]) == 1
     assert "nothing was switched" in capsys.readouterr().err
+
+
+def test_migrate_holds_the_lock_for_twice_the_interval_after_the_marker(
+        cfg, legacy, sched, tmp_path, newbin, monkeypatch, capsys):
+    monkeypatch.setenv("MDWATCH_INTERVAL", "7")
+    seen = []
+
+    def settle(seconds):
+        fd = os.open(legacy / "watch.lock", os.O_RDWR)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(fd)
+        seen.append((seconds, (legacy / "migrated").exists(), (cfg.home / "migrated").read_text()))
+
+    monkeypatch.setattr(migrate_mod, "_settle", settle)
+    go(load_config(), legacy, tmp_path, newbin)
+    assert seen == [(14, True, f"{newbin}\n")]
+    assert "waiting 14s for other login nodes to see the switch" in capsys.readouterr().err
+    migrate_back(load_config())
+    assert not (cfg.home / "migrated").exists()
+
+
+def test_install_failure_after_the_marker_says_so(cfg, legacy, sched, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(scheduler, "install", lambda *a: (_ for _ in ()).throw(OSError(13, "denied")))
+    assert main(["migrate", "--from", str(legacy)]) == 1
+    err = capsys.readouterr().err
+    assert (legacy / "migrated").exists() and "forwards to 1.0" in err and "nothing was switched" not in err
+
+
+def test_force_after_back_keeps_counts_of_1_0_events(cfg, legacy, sched, tmp_path, newbin):
+    from mdwatch.emit import Emitter
+    from mdwatch.journal import Journal
+
+    go(cfg, legacy, tmp_path, newbin)
+    Emitter(cfg, Journal(cfg.home, "h"), 1).emit("1100", "sim", "STARTED", 2, {})
+    migrate_back(cfg)
+    go(load_config(), legacy, tmp_path, newbin, force=True)
+    assert load_state(cfg.home, open_index(cfg)).jobs["1100"].counts["STARTED"] == 2
+    assert load_state(cfg.home, open_index(cfg)).jobs["1100"].slow_at is None
+
+
+def test_legacy_slow_flag_without_a_slow_file_gets_the_migration_time(cfg, legacy, sched, tmp_path, newbin):
+    (legacy / "jobs/1102.slow").unlink()
+    go(cfg, legacy, tmp_path, newbin)
+    assert load_state(cfg.home, open_index(cfg)).jobs["1102"].slow_at >= NOW

@@ -7,13 +7,14 @@ export MDWATCH_SELF="${MDWATCH_SELF:-$here}"
 root="$(dirname "$(dirname "$here")")"
 
 py=""
-for cand in "${MDWATCH_PYTHON:-}" "$root/.venv/bin/python" python3.12 python3.13 python3; do
+for cand in "${MDWATCH_PYTHON:-}" "$root/.venv/bin/python" /usr/bin/python3.12 python3.12 python3.13 python3; do
     [[ -n "$cand" ]] || continue
-    if command -v "$cand" >/dev/null 2>&1; then
+    command -v "$cand" >/dev/null 2>&1 || continue
+    if "$cand" -c 'import sys; sys.exit(sys.version_info < (3, 12))' >/dev/null 2>&1; then
         py="$cand"
         break
     fi
 done
-[[ -n "$py" ]] || { echo "mdwatch: no python found" >&2; exit 2; }
+[[ -n "$py" ]] || { echo "mdwatch: needs Python 3.12 or newer; set MDWATCH_PYTHON" >&2; exit 2; }
 
 PYTHONPATH="$root/src" exec "$py" -s -m mdwatch "$@"

@@ -11,18 +11,36 @@ def events(cfg):
 
 def test_two_collectors_one_event_each(home, fake_slurm, monkeypatch, cfg):
     monkeypatch.setenv("MDWATCH_NOW", "1800000000")
-    monkeypatch.setenv("MDWATCH_HOSTNAME", "a")
     (fake_slurm / "squeue.txt").write_text(RUNNING)
-    run_pass(load_config())
     state = home / "collector/state.json"
-    saved = state.read_text()
-    monkeypatch.setenv("MDWATCH_HOSTNAME", "b")
-    monkeypatch.setenv("MDWATCH_NOW", "1800000300")
-    state.write_text(saved)
-    run_pass(load_config())
+    for host, now in (("a", "1800000000"), ("b", "1800000300")):
+        monkeypatch.setenv("MDWATCH_HOSTNAME", host)
+        monkeypatch.setenv("MDWATCH_NOW", now)
+        if state.exists():
+            state.write_text('{"jobs": {}}')
+        run_pass(load_config())
     ids = [e[0] for e in open_index(load_config()).db.execute("select id from records where kind='job_event'")]
-    assert len(ids) == len(set(ids)) == 1
+    assert ids == ["local:101:STARTED:1"]
     assert events(load_config()) == ["STARTED"]
+
+
+def test_stale_pass_stops_when_lease_is_lost(home, fake_slurm, cfg, monkeypatch, capsys):
+    import json
+
+    from mdwatch import collector
+
+    monkeypatch.setenv("MDWATCH_HOSTNAME", "a")
+    (fake_slurm / "squeue.txt").write_text(RUNNING + "102|RUNNING|sim|n1|5:00|1:00:00|/w|None||(null)\n")
+
+    def steal(ctx, row, js):
+        lease = json.loads((home / "lease").read_text())
+        (home / "lease").write_text(json.dumps({**lease, "host": "b", "epoch": lease["epoch"] + 1}))
+
+    monkeypatch.setattr(collector, "check_running", steal)
+    assert run_pass(load_config()) == 0
+    assert "lease lost to b" in capsys.readouterr().err
+    assert [e["jobid"] for e in open_index(load_config()).events()] == ["101"]
+    assert not (home / "collector/state.json").exists()
 
 
 def test_lost_state_does_not_reannounce(home, fake_slurm, cfg):
@@ -51,7 +69,7 @@ def test_state_saved_when_a_pass_fails(home, fake_slurm, cfg, monkeypatch):
 
     (fake_slurm / "squeue.txt").write_text(RUNNING + "102|RUNNING|sim|n1|5:00|1:00:00|/w|None||(null)\n")
     with monkeypatch.context() as m:
-        m.setattr(collector, "check_running", lambda ctx, row, js: 1 / 0 if row.jobid == "102" else None)
+        m.setattr(collector, "_prune", lambda *a: 1 / 0)
         with pytest.raises(ZeroDivisionError):
             run_pass(cfg)
     assert "101" in (home / "collector/state.json").read_text()
@@ -73,3 +91,13 @@ def test_reseed_restores_spell_flags(home, fake_slurm, cfg):
     (home / "collector/state.json").unlink()
     js = load_state(home, open_index(cfg)).jobs["101"]
     assert js.state == "RUNNING" and js.flags == {"near"} and js.slow_at is not None
+
+
+def test_failing_job_does_not_stop_the_others(home, fake_slurm, cfg, monkeypatch, capsys):
+    from mdwatch import collector
+
+    (fake_slurm / "squeue.txt").write_text(RUNNING + "102|RUNNING|sim|n1|5:00|1:00:00|/w|None||(null)\n")
+    monkeypatch.setattr(collector, "check_running", lambda ctx, row, js: 1 / 0 if row.jobid == "101" else None)
+    assert run_pass(cfg) == 0
+    assert "job 101: check failed: ZeroDivisionError" in capsys.readouterr().err
+    assert sorted(e["jobid"] for e in open_index(cfg).events()) == ["101", "102"]

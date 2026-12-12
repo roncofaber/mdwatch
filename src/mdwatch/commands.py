@@ -11,6 +11,7 @@ from .index import open_index
 from .journal import Journal
 from .scheduler import active
 
+_USERINFO = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@]*@")
 _JOBID = re.compile(r"[0-9]+(_[0-9]+)?")
 
 
@@ -40,7 +41,10 @@ def cmd_cancel(cfg, args) -> int:
     ok = slurm.scancel(cfg, ids)
     journal = Journal(cfg.home, str(cfg.get("hostname")))
     for jid in ids:
-        journal.append("cancel", {"jobid": jid, "why": why, "ok": ok})
+        try:
+            journal.append("cancel", {"jobid": jid, "why": why, "ok": ok})
+        except OSError as e:
+            sys.stderr.write(f"mdwatch cancel: journal write failed for {jid}: {e}\n")
     if ok:
         return 0
     for jid in ids:
@@ -157,6 +161,14 @@ def _index_where(cfg) -> str:
     return file or "in memory"
 
 
+def _mask_url(url: str) -> str:
+    return _USERINFO.sub(r"\1***@", url)
+
+
+def _shown(key: str, value):
+    return _mask_url(value) if key == "ntfy_url" and isinstance(value, str) else value
+
+
 def cmd_status(cfg, args) -> int:
     now = fsutil.now()
     cur = lease.read_lease(cfg.home)
@@ -169,7 +181,7 @@ def cmd_status(cfg, args) -> int:
             "version": __version__, "user": cfg.get("user"), "clusters": clusters, "home": str(cfg.home),
             "hooks_active": hooks, "scheduler": scheduler, "hosts": hosts, "warnings": warnings,
             "known_jobs": _known_jobs(cfg), "lease": held, "index": index,
-            "settings": {k: {"value": cfg.values[k], "source": cfg.sources[k]} for k in SETTINGS},
+            "settings": {k: {"value": _shown(k, cfg.values[k]), "source": cfg.sources[k]} for k in SETTINGS},
         }))
         return 0
     print(f"mdwatch {__version__}")
@@ -188,7 +200,7 @@ def cmd_status(cfg, args) -> int:
     print(f"  index:       {index}")
     changed = [k for k in SETTINGS if cfg.sources[k] != "default"]
     if changed:
-        print("  settings:    " + ", ".join(f"{k}={cfg.values[k]} ({cfg.sources[k]})" for k in changed))
+        print("  settings:    " + ", ".join(f"{k}={_shown(k, cfg.values[k])} ({cfg.sources[k]})" for k in changed))
     if warnings:
         print(f"  warnings (last 5 of {cfg.home / 'logs' / 'warnings.log'}):")
         for w in warnings:

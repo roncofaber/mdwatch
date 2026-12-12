@@ -2,13 +2,14 @@ import fcntl
 import json
 import math
 import os
+import sys
 import tempfile
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
 from . import fsutil, lease
-from .checks import Ctx, _announce, check_pending, check_running
+from .checks import Ctx, LeaseLost, _announce, check_pending, check_running
 from .config import TERMINAL_EVENTS, Config
 from .emit import Emitter
 from .index import Index, open_index
@@ -91,9 +92,17 @@ def _epoch(ts: str) -> int | None:
         return None
 
 
-def _seed(index: Index, now: int) -> CollectorState:
+def _seed(index: Index, now: int, keep_hours: int | None) -> CollectorState:
     st = CollectorState()
+    keep = None if keep_hours is None else keep_hours * 3600
+    last: dict[str, int] = {}
+    for ev in index.events():
+        t = _epoch(str(ev.get("timestamp", "")))
+        if t is not None:
+            last[str(ev.get("jobid"))] = max(last.get(str(ev.get("jobid")), 0), t)
     for jid, state in index.latest_states().items():
+        if keep is not None and now - last.get(jid, now) > keep:
+            continue
         if state in TERMINAL:
             known = state
         elif state in PENDING_EVENTS:
@@ -116,7 +125,7 @@ def _seed(index: Index, now: int) -> CollectorState:
     return st
 
 
-def load_state(home: Path, index: Index) -> CollectorState:
+def load_state(home: Path, index: Index, keep_hours: int | None = None) -> CollectorState:
     path = _state_path(home)
     try:
         return _from_json(json.loads(path.read_text()))
@@ -129,7 +138,7 @@ def load_state(home: Path, index: Index) -> CollectorState:
         except OSError:
             pass
         warn_at(home, f"collector state {path} is unreadable; kept as {bad.name}, reseeded from the journal")
-    return _seed(index, fsutil.now())
+    return _seed(index, fsutil.now(), keep_hours)
 
 
 def save_state(home: Path, st: CollectorState) -> None:
@@ -168,6 +177,7 @@ def _lock(cfg: Config) -> int | None:
             os.close(fd)
             raise _Busy from None
         return fd
+    warn_once(cfg, "no watch.lock could be opened; this pass runs without the local lock")
     return None
 
 
@@ -234,89 +244,110 @@ def _intent(cfg: Config, jobid: str) -> str:
     return text.partition("|")[2] if "|" in text else text
 
 
+def _guarded(ctx: Ctx, jobid: str, fn, *args) -> None:
+    ctx.new_job()
+    try:
+        fn(*args)
+    except LeaseLost:
+        raise
+    except Exception as e:  # noqa: BLE001
+        warn_once(ctx.cfg, f"job {jobid}: check failed: {type(e).__name__}: {e}")
+
+
 def _handle_queue(ctx: Ctx, seen: set[str]) -> None:
-    cfg, st, now = ctx.cfg, ctx.st, ctx.now
-    for row in squeue_rows(cfg):
+    for row in squeue_rows(ctx.cfg):
         jobid = row.jobid
         if not jobid or "[" in jobid:
             continue
         seen.add(jobid)
-        tags = parse_tags(row.comment)
-        if tag_set(tags, "off"):
-            continue
-        js = st.jobs.get(jobid)
-        prev = js.state if js else None
-        if js is None:
-            js = st.jobs[jobid] = JobState(state="", time=now)
-        js.tags = tags
-        state = row.state
-        if state in PENDING_STATES:
-            if not prev:
-                _announce(ctx, jobid, js, row.name, "SUBMITTED",
-                          {"workdir": row.workdir, "timelimit": row.limit, "tags": tags_str(tags)})
-                ctx.emit.notify(jobid, row.name, "SUBMITTED", "", tags)
-            elif prev == "RUNNING":
-                _announce(ctx, jobid, js, row.name, "REQUEUED", {"workdir": row.workdir, "tags": tags_str(tags)})
-                ctx.emit.notify(jobid, row.name, "REQUEUED", "", tags)
-                js.flags, js.pend_since, js.rate, js.slow_at = set(), None, None, None
-            state = "PENDING"
-            js.state = state
-            check_pending(ctx, row, js, prev)
-        elif state in RUNNING_STATES:
-            if not prev or prev == "PENDING":
-                before = slow_nodes_before(st, jobid, row.node, now, int(cfg.get("slow_memory")))
-                _announce(ctx, jobid, js, row.name, "STARTED", {
-                    "node": row.node, "timelimit": row.limit, "workdir": row.workdir,
-                    "slow_nodes_of": before, "tags": tags_str(tags)})
-                detail = f"on {row.node}" + (f"; same nodes as SLOW job {before}" if before else "")
-                ctx.emit.notify(jobid, row.name, "STARTED", detail, tags + (["notify=high"] if before else []))
-            state = "RUNNING"
-            js.state = state
-            check_running(ctx, row, js)
+        _guarded(ctx, jobid, _queue_job, ctx, row)
+
+
+def _queue_job(ctx: Ctx, row) -> None:
+    cfg, st, now = ctx.cfg, ctx.st, ctx.now
+    jobid = row.jobid
+    tags = parse_tags(row.comment)
+    if tag_set(tags, "off"):
+        return
+    js = st.jobs.get(jobid)
+    prev = js.state if js else None
+    if js is None:
+        js = st.jobs[jobid] = JobState(state="", time=now)
+    js.tags = tags
+    state = row.state
+    if state in PENDING_STATES:
+        if not prev:
+            _announce(ctx, jobid, js, row.name, "SUBMITTED",
+                      {"workdir": row.workdir, "timelimit": row.limit, "tags": tags_str(tags)})
+            ctx.emit.notify(jobid, row.name, "SUBMITTED", "", tags)
+        elif prev == "RUNNING":
+            _announce(ctx, jobid, js, row.name, "REQUEUED", {"workdir": row.workdir, "tags": tags_str(tags)})
+            ctx.emit.notify(jobid, row.name, "REQUEUED", "", tags)
+            js.flags, js.pend_since, js.rate, js.slow_at = set(), None, None, None
+        state = "PENDING"
         js.state = state
-        js.time = now
+        check_pending(ctx, row, js, prev)
+    elif state in RUNNING_STATES:
+        if not prev or prev == "PENDING":
+            before = slow_nodes_before(st, jobid, row.node, now, int(cfg.get("slow_memory")))
+            _announce(ctx, jobid, js, row.name, "STARTED", {
+                "node": row.node, "timelimit": row.limit, "workdir": row.workdir,
+                "slow_nodes_of": before, "tags": tags_str(tags)})
+            detail = f"on {row.node}" + (f"; same nodes as SLOW job {before}" if before else "")
+            ctx.emit.notify(jobid, row.name, "STARTED", detail, tags + (["notify=high"] if before else []))
+        state = "RUNNING"
+        js.state = state
+        check_running(ctx, row, js)
+    js.state = state
+    js.time = now
 
 
 def _finish_jobs(ctx: Ctx, ids: list[str], seen: set[str]) -> None:
-    cfg, st, now = ctx.cfg, ctx.st, ctx.now
+    cfg = ctx.cfg
     if not ids:
         return
     rss = sacct_max_rss(cfg, ids)
     for row in sacct_finished(cfg, ids):
-        jobid = row.jobid
-        words = row.state.split()
-        state = canonical_state(words[0]) if words else ""
-        if jobid in seen or not state or is_running_state(state):
-            continue
-        known = st.jobs.get(jobid)
-        if known and known.state in TERMINAL:
-            continue
-        tags = (known.tags if known else []) or parse_tags(row.comment)
-        if tag_set(tags, "off"):
-            continue
-        e, c, limit = to_seconds(row.elapsed), to_seconds(row.totalcpu), to_seconds(row.limit)
-        cpu_eff = f"{c * 100 // (e * int(row.ncpus))}%" if row.ncpus.isdigit() and e > 0 and int(row.ncpus) > 0 else ""
-        time_used = f"{e * 100 // limit}%" if limit > 0 else ""
-        mem = _iec(rss[jobid]) if rss.get(jobid, 0) > 0 else ""
-        final: dict[str, str] = {}
-        probe = job_probe(tags)
-        if probe:
-            env = {"MDWATCH_JOB_ID": jobid, "MDWATCH_JOB_STATE": state,
-                   "MDWATCH_JOB_STDOUT": row.stdout, "MDWATCH_JOB_STDERR": row.stderr}
-            for k, v in run_probe(cfg, probe, "final", [row.workdir, tag_value(tags, "watch")], env):
-                if k not in PROBE_RESERVED:
-                    final[k] = v
-        why = _intent(cfg, jobid) if state == "CANCELLED" else ""
-        js = known or st.jobs.setdefault(jobid, JobState(state=state, time=now))
-        _announce(ctx, jobid, js, row.name, state, {
-            "exitcode": row.exitcode, "node": row.node, "elapsed": row.elapsed, "timelimit": row.limit,
-            "time_used": time_used, "cpus": row.ncpus, "cpu_efficiency": cpu_eff, "max_rss": mem,
-            "req_mem": row.reqmem, "workdir": row.workdir, "stdout": row.stdout, "stderr": row.stderr,
-            "cancel_reason": why, **final, "tags": tags_str(tags)})
-        detail = f"after {row.elapsed}" + (f" (exit {row.exitcode})" if row.exitcode else "") \
-            + (f" (requested: {why})" if why else "")
-        ctx.emit.notify(jobid, row.name, state, detail, tags)
-        js.state, js.time, js.tags = state, now, tags
+        _guarded(ctx, row.jobid, _finish_job, ctx, row, rss, seen)
+
+
+def _finish_job(ctx: Ctx, row, rss: dict, seen: set[str]) -> None:
+    cfg, st, now = ctx.cfg, ctx.st, ctx.now
+    jobid = row.jobid
+    words = row.state.split()
+    state = canonical_state(words[0]) if words else ""
+    if jobid in seen or not state or is_running_state(state):
+        return
+    known = st.jobs.get(jobid)
+    if known and known.state in TERMINAL:
+        return
+    tags = (known.tags if known else []) or parse_tags(row.comment)
+    if tag_set(tags, "off"):
+        return
+    e, c, limit = to_seconds(row.elapsed), to_seconds(row.totalcpu), to_seconds(row.limit)
+    cpu_eff = f"{c * 100 // (e * int(row.ncpus))}%" if row.ncpus.isdecimal() and e > 0 and int(row.ncpus) > 0 else ""
+    time_used = f"{e * 100 // limit}%" if limit > 0 else ""
+    mem = _iec(rss[jobid]) if rss.get(jobid, 0) > 0 else ""
+    final: dict[str, str] = {}
+    probe = job_probe(tags)
+    if probe:
+        env = {"MDWATCH_JOB_ID": jobid, "MDWATCH_JOB_STATE": state,
+               "MDWATCH_JOB_STDOUT": row.stdout, "MDWATCH_JOB_STDERR": row.stderr}
+        for k, v in run_probe(cfg, probe, "final", [row.workdir, tag_value(tags, "watch")], env):
+            if k not in PROBE_RESERVED:
+                final[k] = v
+    why = _intent(cfg, jobid) if state == "CANCELLED" else ""
+    js = known or JobState(state="", time=now)
+    _announce(ctx, jobid, js, row.name, state, {
+        "exitcode": row.exitcode, "node": row.node, "elapsed": row.elapsed, "timelimit": row.limit,
+        "time_used": time_used, "cpus": row.ncpus, "cpu_efficiency": cpu_eff, "max_rss": mem,
+        "req_mem": row.reqmem, "workdir": row.workdir, "stdout": row.stdout, "stderr": row.stderr,
+        "cancel_reason": why, **final, "tags": tags_str(tags)})
+    detail = f"after {row.elapsed}" + (f" (exit {row.exitcode})" if row.exitcode else "") \
+        + (f" (requested: {why})" if why else "")
+    ctx.emit.notify(jobid, row.name, state, detail, tags)
+    js.state, js.time, js.tags = state, now, tags
+    st.jobs[jobid] = js
 
 
 def _gone_jobs(cfg: Config, st: CollectorState, seen: set[str], now: int) -> list[str]:
@@ -363,20 +394,31 @@ def run_pass(cfg: Config) -> int:
             print(f"lease held by {current.host if current else 'another host'}")
             return 0
         index = open_index(cfg)
-        st = load_state(cfg.home, index)
+        st = load_state(cfg.home, index, int(cfg.get("keep_hours")))
         emit = Emitter(cfg, Journal(cfg.home, host), held.epoch)
-        ctx = Ctx(cfg, st, emit, now)
+        ctx = Ctx(cfg, st, emit, now, held)
+        lost: LeaseLost | None = None
         try:
             _check_hosts(cfg, st, emit, now)
             seen: set[str] = set()
             _handle_queue(ctx, seen)
             _finish_jobs(ctx, _gone_jobs(cfg, st, seen, now), seen)
             _prune(cfg, st, now)
+        except LeaseLost as e:
+            lost = e
         finally:
-            try:
-                emit.flush()
-            finally:
-                save_state(cfg.home, st)
+            if lost is None:
+                try:
+                    ctx.check_lease(fresh=True)
+                except LeaseLost as e:
+                    lost = e
+            if lost is None:
+                try:
+                    emit.flush()
+                finally:
+                    save_state(cfg.home, st)
+        if lost is not None:
+            print(f"lease lost to {lost.host}", file=sys.stderr)
         return 0
     finally:
         if lock_fd is not None:
