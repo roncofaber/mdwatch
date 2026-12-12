@@ -1,9 +1,9 @@
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
-from collections import deque
 
 from . import __version__, fsutil, lease, slurm
 from .collector import _beat_time
@@ -54,7 +54,7 @@ def _split_json(argv: list[str]) -> tuple[list[str], bool]:
 
 def cmd_events(cfg, args) -> int:
     rest, as_json = _split_json(list(args.args))
-    if len(rest) > 1 or (rest and not rest[0].isdigit()):
+    if len(rest) > 1 or (rest and not rest[0].isdecimal()):
         sys.stderr.write("usage: mdwatch events [N] [--json]\n")
         return 2
     n = int(rest[0]) if rest else 10
@@ -72,19 +72,33 @@ def cmd_events(cfg, args) -> int:
     return 0
 
 
+BLOCK = 64 * 1024
+
+
 def _tail(path: str, lines: int) -> str | None:
     if not path:
         return None
     try:
-        with open(path, errors="replace") as f:
-            return "".join(deque(f, maxlen=lines)) if lines > 0 else ""
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode) or lines <= 0:
+            return ""
+        with open(path, "rb") as f:
+            pos, data = st.st_size, b""
+            while pos > 0 and data.count(b"\n") <= lines:
+                step = min(BLOCK, pos)
+                pos -= step
+                f.seek(pos)
+                data = f.read(step) + data
+                if pos > 0 and b"\n" not in data:
+                    break
     except OSError:
         return None
+    return b"".join(data.splitlines(keepends=True)[-lines:]).decode(errors="replace")
 
 
 def cmd_show(cfg, args) -> int:
     rest, as_json = _split_json(list(args.args))
-    if not rest or len(rest) > 2 or (len(rest) == 2 and not rest[1].isdigit()):
+    if not rest or len(rest) > 2 or (len(rest) == 2 and not rest[1].isdecimal()):
         sys.stderr.write("usage: mdwatch show JOBID [LINES] [--json]\n")
         return 2
     jobid, lines = rest[0], int(rest[1]) if len(rest) == 2 else 40
