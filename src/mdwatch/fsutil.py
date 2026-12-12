@@ -50,7 +50,7 @@ def run_bounded(argv: list[str], timeout: float, input: str | None = None,
     except subprocess.TimeoutExpired:
         os.killpg(proc.pid, signal.SIGKILL)
         try:
-            out, err = proc.communicate(timeout=min(timeout, 2))
+            out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired as e:
             out, err = e.stdout, e.stderr
             for pipe in (proc.stdout, proc.stderr):
