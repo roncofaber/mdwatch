@@ -29,6 +29,8 @@ Usage:
   mdwatch install                     create dirs, config, hooks, cron or systemd timer
   mdwatch daemon                      foreground poll loop (last-resort scheduler)
   mdwatch remove                      remove cron/timer (state is kept)
+  mdwatch migrate [--from DIR] [--force]  move a 0.x install (state, hooks, config, timer) into 1.0;
+                                      the 0.x state is kept; --back returns the timer to 0.x
   mdwatch version
 
 Events: SUBMITTED STARTED REQUEUED PENDING_TOO_LONG DEPENDENCY_NEVER_SATISFIED NEAR_TIMEOUT STALLED SLOW
@@ -97,7 +99,35 @@ def cmd_status(cfg, args: argparse.Namespace) -> int:
     return run(cfg, args)
 
 
+def cmd_install(cfg, args: argparse.Namespace) -> int:
+    from mdwatch.scheduler import cmd_install as run
+
+    return run(cfg, args)
+
+
+def cmd_remove(cfg, args: argparse.Namespace) -> int:
+    from mdwatch.scheduler import cmd_remove as run
+
+    return run(cfg, args)
+
+
+def cmd_daemon(cfg, args: argparse.Namespace) -> int:
+    from mdwatch.scheduler import cmd_daemon as run
+
+    return run(cfg, args)
+
+
+def cmd_migrate(cfg, args: argparse.Namespace) -> int:
+    from mdwatch.migrate import cmd_migrate as run
+
+    return run(cfg, args)
+
+
 COMMANDS = {
+    "install": cmd_install,
+    "remove": cmd_remove,
+    "daemon": cmd_daemon,
+    "migrate": cmd_migrate,
     "events": cmd_events,
     "show": cmd_show,
     "status": cmd_status,
@@ -107,7 +137,7 @@ COMMANDS = {
     "version": cmd_version,
     "help": cmd_help,
 }
-NO_CONFIG = {"version", "help"}
+NO_CONFIG = {"version", "help", "remove"}
 
 
 def main(argv: list[str] | None = None) -> int:

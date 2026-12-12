@@ -2,7 +2,6 @@ import json
 import os
 import re
 import stat
-import subprocess
 import sys
 
 from . import __version__, fsutil, lease, slurm
@@ -10,6 +9,7 @@ from .collector import _beat_time
 from .config import SETTINGS
 from .index import open_index
 from .journal import Journal
+from .scheduler import active
 
 _JOBID = re.compile(r"[0-9]+(_[0-9]+)?")
 
@@ -122,20 +122,6 @@ def cmd_show(cfg, args) -> int:
     return 0
 
 
-def _scheduler() -> str:
-    def ok(cmd: list[str]) -> subprocess.CompletedProcess | None:
-        try:
-            return subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=False)
-        except (OSError, subprocess.SubprocessError):
-            return None
-
-    cron = ok(["crontab", "-l"])
-    if cron and "# MDWATCH" in cron.stdout:
-        return "cron"
-    timer = ok(["systemctl", "--user", "is-enabled", "mdwatch.timer"])
-    return "systemd-timer" if timer and timer.returncode == 0 else "none"
-
-
 def _hosts(cfg, now: int) -> list[dict]:
     out = []
     for path in sorted((cfg.home / "hosts").glob("*")):
@@ -176,7 +162,7 @@ def cmd_status(cfg, args) -> int:
     cur = lease.read_lease(cfg.home)
     held = None if cur is None else {"host": cur.host, "epoch": cur.epoch, "expires_in": cur.expires - now}
     hosts, warnings = _hosts(cfg, now), _warnings(cfg)
-    index, scheduler, hooks = _index_where(cfg), _scheduler(), _hooks_active(cfg)
+    index, scheduler, hooks = _index_where(cfg), active(), _hooks_active(cfg)
     clusters = str(cfg.get("clusters")) or "local"
     if "--json" in args.args:
         print(json.dumps({
