@@ -43,7 +43,8 @@ Per-job options go in the job comment: sbatch --comment=mdwatch:stall=30,notify=
   stall=MIN     STALLED when no output for MIN  watch=PATH       extra path to check for activity
   walltime_warn=PCT|off  NEAR_TIMEOUT threshold for this job
   pend_warn=DUR|PCT%[:MIN[:MAX]]|off  PENDING_TOO_LONG after DUR (N hours, Nh or Nm) or PCT % of the
-                         time limit pending, not counting Dependency/BeginTime waits
+                         time limit pending, not counting Dependency/BeginTime waits;
+                         repeated every MDWATCH_PEND_REPEAT hours, MDWATCH_PEND_CHECK output added
   rate=STEPS_PER_S       SLOW (repeated every MDWATCH_SLOW_REPEAT hours while it lasts) when the job's
                          probe reports progress more than MDWATCH_RATE_DROP % slower
   target[=STEP]          SHORT_OF_TARGET when the run is projected to stop before its target step

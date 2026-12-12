@@ -135,6 +135,9 @@ def _known_jobs(legacy_state: Path, now: int) -> tuple[dict[str, JobState], set[
         jobs[j] = JobState(
             state=s, flags={f for f in fl.split(",") if f}, time=int(t) if t.isdecimal() else now,
             tags=tg.split(), pend_since=int(p) if p.isdecimal() else None)
+        if "pend" in jobs[j].flags:
+            jobs[j].flags.discard("pend")
+            jobs[j].pend_at = now
     return jobs, old
 
 

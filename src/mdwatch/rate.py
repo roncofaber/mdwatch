@@ -1,11 +1,10 @@
 import os
 import re
-import shlex
 import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .checks import Ctx, _announce
+from .checks import Ctx, _announce, run_check
 from .config import Config
 from .slurm import QueueRow, expand_nodes, to_seconds
 from .tags import tag_set, tag_value, tags_str
@@ -79,20 +78,9 @@ def remember_slow_nodes(st: "CollectorState", jobid: str, nodelist: str, now: in
 
 
 def _suspects(setting: str, jobid: str) -> tuple[str, str]:
-    try:
-        cmd = shlex.split(setting)
-    except ValueError:
+    suspects = run_check(setting, jobid)
+    if suspects is None:
         return "", ""
-    if not cmd:
-        return "", ""
-    try:
-        p = subprocess.run([*cmd, jobid], capture_output=True, text=True, errors="replace",
-                           timeout=120, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return "", ""
-    if p.returncode != 0:
-        return "", ""
-    suspects = "; ".join([ln for ln in p.stdout.splitlines() if ln][:20])
     note = "" if suspects else "; node check found no suspect (interconnect or the node set as a whole?)"
     return suspects, note
 

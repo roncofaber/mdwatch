@@ -119,3 +119,55 @@ def test_reseed_keeps_live_jobs_older_than_keep_hours(home, fake_slurm, cfg, mon
     monkeypatch.setenv("MDWATCH_NOW", str(fsutil_now() + 30 * 86400))
     jobs = load_state(home, open_index(cfg), 48).jobs
     assert set(jobs) == {"101"}
+
+
+PENDING = "301|PENDING|stuck||0:00|1:00:00|/w|Priority||mdwatch:pend_warn=1m\n"
+
+
+def _pend_polls(monkeypatch, cfg, times):
+    for t in times:
+        monkeypatch.setenv("MDWATCH_NOW", str(t))
+        run_pass(load_config())
+    return [e for e in open_index(load_config()).events() if e["state"] == "PENDING_TOO_LONG"]
+
+
+def test_pending_too_long_repeats_with_check_output(home, fake_slurm, cfg, monkeypatch, tmp_path):
+    check = tmp_path / "where"
+    check.write_text("#!/bin/sh\necho \"job $1 fits on n9\"\necho 'and n10'\n")
+    check.chmod(0o755)
+    monkeypatch.setenv("MDWATCH_PEND_CHECK", str(check))
+    monkeypatch.setenv("MDWATCH_NTFY_TOPIC", "t")
+    monkeypatch.setenv("MDWATCH_NTFY_STATES", "PENDING_TOO_LONG")
+    (fake_slurm / "squeue.txt").write_text(PENDING)
+    t0 = 1800000000
+    evs = _pend_polls(monkeypatch, cfg, [t0, t0 + 120, t0 + 120 + 3 * 3600 - 60])
+    assert [(e["repeat"], e["pend_check"]) for e in evs] == [("0", "job 301 fits on n9; and n10")]
+    evs = _pend_polls(monkeypatch, cfg, [t0 + 120 + 3 * 3600])
+    assert [e["repeat"] for e in evs] == ["0", "1"]
+    ids = [r[0] for r in open_index(load_config()).db.execute("select id from records where kind='job_event'")]
+    assert "local:301:PENDING_TOO_LONG:2" in ids
+    assert "| job 301 fits on n9; and n10" in (fake_slurm / "curl.log").read_text()
+
+
+def test_pend_repeat_zero_warns_once(home, fake_slurm, cfg, monkeypatch):
+    monkeypatch.setenv("MDWATCH_PEND_REPEAT", "0")
+    (fake_slurm / "squeue.txt").write_text(PENDING)
+    t0 = 1800000000
+    assert len(_pend_polls(monkeypatch, cfg, [t0, t0 + 120, t0 + 100 * 3600])) == 1
+
+
+def test_pend_at_survives_reseed_and_legacy_pend_flag(home, fake_slurm, cfg, monkeypatch):
+    import json
+
+    from mdwatch.collector import load_state
+
+    (fake_slurm / "squeue.txt").write_text(PENDING)
+    t0 = 1800000000
+    _pend_polls(monkeypatch, cfg, [t0, t0 + 120])
+    state = home / "collector/state.json"
+    assert json.loads(state.read_text())["jobs"]["301"]["pend_at"] == t0 + 120
+    state.unlink()
+    assert load_state(home, open_index(cfg)).jobs["301"].pend_at is not None
+    state.write_text('{"jobs": {"301": {"state": "PENDING", "flags": ["pend"], "time": 55}}}')
+    js = load_state(home, open_index(cfg)).jobs["301"]
+    assert (js.pend_at, js.flags) == (55, set())

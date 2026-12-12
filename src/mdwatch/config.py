@@ -21,6 +21,8 @@ SETTINGS: dict[str, tuple[type, object]] = {
         f"STALLED SLOW SHORT_OF_TARGET HOST_DOWN HOST_BACK {TERMINAL_EVENTS}"
     )),
     "pend_warn": (str, ""),
+    "pend_repeat": (float, 3.0),
+    "pend_check": (str, ""),
     "host_stale": (int, 15),
     "hostname": (str, lambda: socket.gethostname().split(".")[0]),
     "probes_dir": (str, ""),

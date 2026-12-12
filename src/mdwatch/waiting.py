@@ -50,6 +50,19 @@ def _newer_event(cfg: Config, jobid: str, state: str, t0: int) -> Path | None:
     return None
 
 
+def _warn_standing(cfg: Config, jobid: str, on: list[str]) -> None:
+    files = _event_files(cfg, jobid)
+    if not files:
+        return
+    newest = files[-1]
+    ts, _, rest = newest.stem.partition("_")
+    state = rest.partition("_")[2]
+    if state in on:
+        sys.stderr.write(
+            f"mdwatch wait: {jobid} {state} already raised at {ts} (event: {newest}); "
+            "not counted, use --since to replay\n")
+
+
 def _installed_version_differs() -> str | None:
     self_path = os.environ.get("MDWATCH_SELF")
     if not self_path:
@@ -112,6 +125,7 @@ def cmd_wait(cfg: Config, args) -> int:
 
     interval = int(cfg.get("wait_interval"))
     start = time.monotonic()
+    standing = bool(on) and t0 is None
     if t0 is None:
         t0 = fsutil.now()
     done: dict[str, str] = {}
@@ -123,6 +137,10 @@ def cmd_wait(cfg: Config, args) -> int:
             if not ids:
                 sys.stderr.write(f"mdwatch wait: no queued jobs under {' '.join(dirs)}\n")
                 return 2
+        if standing:
+            standing = False
+            for jid in ids:
+                _warn_standing(cfg, jid, on)
         for jid in ids:
             if jid in done:
                 continue
