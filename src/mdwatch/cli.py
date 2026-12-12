@@ -29,8 +29,6 @@ Usage:
   mdwatch install                     create dirs, config, hooks, cron or systemd timer
   mdwatch daemon                      foreground poll loop (last-resort scheduler)
   mdwatch remove                      remove cron/timer (state is kept)
-  mdwatch migrate [--from DIR] [--force]  move a bash-collector install (state, hooks, config, timer) here;
-                                      the old state is kept; --back returns the timer to the bash collector
   mdwatch version
 
 Events: SUBMITTED STARTED REQUEUED PENDING_TOO_LONG DEPENDENCY_NEVER_SATISFIED NEAR_TIMEOUT STALLED SLOW
@@ -118,17 +116,10 @@ def cmd_daemon(cfg, args: argparse.Namespace) -> int:
     return run(cfg, args)
 
 
-def cmd_migrate(cfg, args: argparse.Namespace) -> int:
-    from mdwatch.migrate import cmd_migrate as run
-
-    return run(cfg, args)
-
-
 COMMANDS = {
     "install": cmd_install,
     "remove": cmd_remove,
     "daemon": cmd_daemon,
-    "migrate": cmd_migrate,
     "events": cmd_events,
     "show": cmd_show,
     "status": cmd_status,

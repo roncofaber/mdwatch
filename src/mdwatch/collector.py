@@ -69,19 +69,13 @@ def _from_json(data: dict) -> CollectorState:
     for jid, j in data["jobs"].items():
         rate = j.get("rate")
         paths = j.get("paths")
-        flags = set(j.get("flags", []))
-        pend_at = None if j.get("pend_at") is None else int(j["pend_at"])
-        if "pend" in flags:
-            flags.discard("pend")
-            if pend_at is None:
-                pend_at = int(j["time"])
         jobs[str(jid)] = JobState(
-            state=str(j["state"]), flags=flags, time=int(j["time"]),
+            state=str(j["state"]), flags=set(j.get("flags", [])), time=int(j["time"]),
             tags=[str(t) for t in j.get("tags", [])],
             pend_since=None if j.get("pend_since") is None else int(j["pend_since"]),
             rate=None if rate is None else (str(rate[0]), int(rate[1]), int(rate[2])),
             slow_at=None if j.get("slow_at") is None else int(j["slow_at"]),
-            pend_at=pend_at,
+            pend_at=None if j.get("pend_at") is None else int(j["pend_at"]),
             paths=None if paths is None else (str(paths[0]), str(paths[1])),
             counts={str(k): int(v) for k, v in j.get("counts", {}).items()},
         )
