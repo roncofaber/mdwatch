@@ -64,3 +64,21 @@ def test_nodes_cli_survives_failing_cmd(tmp_path, monkeypatch, run):
     assert out["suspects"] == [] and out["suspect_days"] == 14
     r = run("nodes")
     assert r.returncode == 0 and "excluded_cmd failed" in r.stdout
+
+
+def test_excluded_cmd_timeout_kills_children(tmp_path, monkeypatch, home):
+    import time
+
+    from mdwatch.config import load_config
+
+    monkeypatch.setenv("MDWATCH_HOME", str(home))
+    monkeypatch.setenv("MDWATCH_EXCLUDED_CMD", script(tmp_path, "sleep 100 &\nwait\n"))
+    monkeypatch.setenv("MDWATCH_PROBE_TIMEOUT", "1")
+    t = time.monotonic()
+    entries, err = nodes.excluded(load_config())
+    assert entries == [] and "timed out" in err and time.monotonic() - t < 3
+
+
+def test_suspects_event_without_ts():
+    got = nodes.suspects([{"id": "x", "jobid": "1", "state": "SLOW", "node": "a"}], set(), T0, 14)
+    assert [s["node"] for s in got] == ["a"]

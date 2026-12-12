@@ -1,12 +1,26 @@
+import os
 import shlex
+import signal
 import subprocess
 
 from . import fsutil
-from .attention import _epoch
+from .attention import epoch
 from .index import open_index
 
 _FIELDS = ("node", "layer", "partition", "recheck", "status", "reason")
 _EVIDENCE = frozenset({"SLOW", "NODE_FAIL"})
+
+
+def _run(cmd: list[str], timeout: int) -> subprocess.CompletedProcess:
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            errors="replace", start_new_session=True)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+        raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
 def excluded(cfg) -> tuple[list[dict], str | None]:
@@ -19,8 +33,7 @@ def excluded(cfg) -> tuple[list[dict], str | None]:
         return [], None
     timeout = int(cfg.get("probe_timeout"))
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
-                           timeout=timeout, check=False)
+        p = _run(cmd, timeout)
     except subprocess.TimeoutExpired:
         return [], f"excluded_cmd failed: timed out after {timeout}s"
     except (OSError, subprocess.SubprocessError) as e:
@@ -45,7 +58,7 @@ def suspects(events: list[dict], excluded: set[str], now: int, days: int) -> lis
     horizon = now - days * 86400
     found: dict[str, dict] = {}
     for e in events:
-        if e.get("state") not in _EVIDENCE or _epoch(str(e["ts"]), now) < horizon:
+        if e.get("state") not in _EVIDENCE or epoch(str(e.get("ts", "")), now) < horizon:
             continue
         for node in str(e.get("node") or "").split(","):
             node = node.strip()
@@ -57,7 +70,7 @@ def suspects(events: list[dict], excluded: set[str], now: int, days: int) -> lis
                 s["jobs"].append(jobid)
             if e["state"] not in s["states"]:
                 s["states"].append(e["state"])
-            s["last_ts"] = max(s["last_ts"], str(e["ts"]))
+            s["last_ts"] = max(s["last_ts"], str(e.get("ts", "")))
     return sorted(found.values(), key=lambda s: s["last_ts"], reverse=True)
 
 

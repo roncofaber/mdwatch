@@ -16,7 +16,7 @@ _ENDS_ON_TERMINAL = frozenset({
 _ENDS_ON_STARTED = frozenset({"PENDING_TOO_LONG", "DEPENDENCY_NEVER_SATISFIED"})
 
 
-def _epoch(ts: str, now: float) -> float:
+def epoch(ts: str, now: float) -> float:
     try:
         return datetime.fromisoformat(ts).timestamp()
     except ValueError:
@@ -96,7 +96,7 @@ def items(events: list[dict], acks: list[dict], now: int, timeout_min: int, days
                          now, timeout_min, pos))
 
     horizon = now - days * 86400
-    out = [i for i in out if _epoch(i["last_ts"], now) >= horizon]
+    out = [i for i in out if epoch(i["last_ts"], now) >= horizon]
     if not include_closed:
         out = [i for i in out if i["open"]]
     out.sort(key=lambda i: (not i["open"], not i["escalated"], i["first_ts"]))
@@ -113,7 +113,7 @@ def _item(item_id, jobid, state, evs, name, workdir, closed_by, acks, now, timeo
         "id": item_id, "jobid": jobid, "state": state,
         "first_ts": str(evs[0]["ts"]), "last_ts": str(evs[-1]["ts"]), "last_id": str(evs[-1]["id"]),
         "count": len(evs), "name": name, "workdir": workdir, "open": is_open,
-        "escalated": is_open and now - _epoch(since, now) > timeout_min * 60,
+        "escalated": is_open and now - epoch(since, now) > timeout_min * 60,
         "closed_by": closed_by,
     }
 
