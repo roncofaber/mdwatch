@@ -22,6 +22,10 @@ Usage:
                                       or below it, including jobs submitted while waiting;
                                       --on EVENT,... returns 3 when a job raises one of these events
                                       (e.g. SLOW,STALLED,PENDING_TOO_LONG) after the wait started
+  mdwatch campaign add NAME DIR... [-m DESCRIPTION]   register a campaign: jobs whose workdir is under
+                                      one of the DIRs, or whose comment has campaign=NAME
+  mdwatch campaign list|show NAME [--json]   campaigns with job counts per phase
+  mdwatch campaign remove NAME
   mdwatch status [--json]             configuration and scheduler state; --json prints one JSON object
   mdwatch cancel JOBID... -m WHY      record why, then scancel: the CANCELLED event carries the reason and
                                       wait reports CANCELLED_EXPECTED, which does not count as a failure
@@ -92,6 +96,12 @@ def cmd_show(cfg, args: argparse.Namespace) -> int:
     return run(cfg, args)
 
 
+def cmd_campaign(cfg, args: argparse.Namespace) -> int:
+    from mdwatch.commands import cmd_campaign as run
+
+    return run(cfg, args)
+
+
 def cmd_status(cfg, args: argparse.Namespace) -> int:
     from mdwatch.commands import cmd_status as run
 
@@ -123,6 +133,7 @@ COMMANDS = {
     "events": cmd_events,
     "show": cmd_show,
     "status": cmd_status,
+    "campaign": cmd_campaign,
     "watch": cmd_watch,
     "wait": cmd_wait,
     "cancel": cmd_cancel,

@@ -215,3 +215,62 @@ def cmd_status(cfg, args) -> int:
         for w in warnings:
             print(f"    {w}")
     return 0
+
+
+def cmd_campaign(cfg, args) -> int:
+    from . import campaigns, jobs
+
+    usage = ("usage: mdwatch campaign add NAME DIR... [-m DESCRIPTION] | list [--json] "
+             "| show NAME [--json] | remove NAME\n")
+    argv, as_json = _split_json(list(args.args))
+    if not argv:
+        sys.stderr.write(usage)
+        return 2
+    sub, rest = argv[0], argv[1:]
+    if sub == "add":
+        description = ""
+        if "-m" in rest:
+            i = rest.index("-m")
+            if i + 1 >= len(rest):
+                sys.stderr.write(usage)
+                return 2
+            description = rest[i + 1]
+            del rest[i:i + 2]
+        if len(rest) < 2 or as_json:
+            sys.stderr.write(usage)
+            return 2
+        if not campaigns.NAME.fullmatch(rest[0]):
+            sys.stderr.write(f"mdwatch campaign: bad name: {rest[0]}\n")
+            return 2
+        campaigns.add(cfg.home, rest[0], rest[1:], description)
+        return 0
+    if sub == "remove" and len(rest) == 1 and not as_json:
+        if campaigns.remove(cfg.home, rest[0]):
+            return 0
+        sys.stderr.write(f"mdwatch campaign: no such campaign: {rest[0]}\n")
+        return 2
+    if sub == "list" and not rest:
+        chosen = campaigns.load_all(cfg.home)
+    elif sub == "show" and len(rest) == 1:
+        chosen = [c for c in campaigns.load_all(cfg.home) if c.name == rest[0]]
+        if not chosen:
+            sys.stderr.write(f"mdwatch campaign: no such campaign: {rest[0]}\n")
+            return 2
+    else:
+        sys.stderr.write(usage)
+        return 2
+    all_jobs = jobs.summarize(open_index(cfg).records("job_event"))
+    out = [campaigns.summary(c, all_jobs) for c in chosen]
+    if sub == "show":
+        out = out[0]
+    if as_json:
+        print(json.dumps(out))
+        return 0
+    for s in [out] if sub == "show" else out:
+        counts = " ".join(f"{k}={v}" for k, v in sorted(s["counts"].items())) or "no jobs"
+        print(f"{s['name']}  {counts}  {' '.join(s['dirs'])}"
+              + (f"  # {s['description']}" if s["description"] else ""))
+        if sub == "show":
+            for j in s["jobs"]:
+                print(f"  {j['jobid']:<10} {j['phase']:<10} {j['last_state']:<18} {j['name']}")
+    return 0

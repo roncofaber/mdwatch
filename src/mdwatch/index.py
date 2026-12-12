@@ -89,6 +89,15 @@ class Index:
             args.append(limit)
         return [_strip(b) for (b,) in self.db.execute(sql, args)]
 
+    def records(self, kind: str, since: str | None = None) -> list[dict]:
+        sql = "select body from records where kind=?"
+        args: list = [kind]
+        if since is not None:
+            sql += " and ts>=?"
+            args.append(since)
+        sql += " order by ts, rowid"
+        return [json.loads(b) for (b,) in self.db.execute(sql, args)]
+
     def last_events(self, n: int) -> list[dict]:
         rows = self.db.execute(
             "select body from records where kind='job_event' order by ts desc, rowid desc limit ?", (n,))
