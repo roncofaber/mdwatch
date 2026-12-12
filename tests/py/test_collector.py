@@ -182,3 +182,32 @@ def test_pend_since_survives_reseed(home, fake_slurm, cfg, monkeypatch):
     (home / "collector/state.json").unlink()
     js = load_state(home, open_index(cfg)).jobs["301"]
     assert js.pend_since is not None and abs(js.pend_since - t0) < 5
+
+
+def test_silent_host_is_journaled(home, fake_slurm, monkeypatch, cfg):
+    monkeypatch.setenv("MDWATCH_HOSTNAME", "a")
+    monkeypatch.setenv("MDWATCH_NOW", "1800000000")
+    (home / "hosts").mkdir(parents=True)
+    (home / "hosts" / "b").write_text("1799990000\n")
+    run_pass(load_config())
+    recs = open_index(load_config()).records("host_event")
+    assert [(r["host_name"], r["state"]) for r in recs] == [("b", "HOST_DOWN")]
+    (home / "hosts" / "b").write_text("1800000000\n")
+    run_pass(load_config())
+    recs = open_index(load_config()).records("host_event")
+    assert [r["state"] for r in recs] == ["HOST_DOWN", "HOST_BACK"]
+
+
+def test_probe_timeout_drops_a_cut_last_line(cfg, tmp_path, monkeypatch):
+    import os
+
+    from mdwatch.rate import run_probe
+
+    probes = tmp_path / "probes"
+    probes.mkdir()
+    p = probes / "cut"
+    p.write_text("#!/bin/sh\nprintf 'log=/x\\nstep=100\\nstep=12'\nsleep 30\n")
+    os.chmod(p, 0o755)
+    monkeypatch.setenv("MDWATCH_PROBES_DIR", str(probes))
+    monkeypatch.setenv("MDWATCH_PROBE_TIMEOUT", "1")
+    assert run_probe(load_config(), "cut", "progress", [], {}) == [("log", "/x"), ("step", "100")]

@@ -65,7 +65,7 @@ def _submit_epoch(submitted: str) -> int | None:
         return None
 
 
-def run_check(setting: str, jobid: str) -> str | None:
+def run_check(setting: str, jobid: str, timeout: int) -> str | None:
     try:
         cmd = shlex.split(setting)
     except ValueError:
@@ -73,13 +73,12 @@ def run_check(setting: str, jobid: str) -> str | None:
     if not cmd:
         return None
     try:
-        p = subprocess.run([*cmd, jobid], capture_output=True, text=True, errors="replace",
-                           timeout=120, check=False)
+        code, stdout, _ = fsutil.run_bounded([*cmd, jobid], timeout)
     except (OSError, subprocess.SubprocessError):
         return None
-    if p.returncode != 0:
+    if code != 0:
         return None
-    return "; ".join([ln for ln in p.stdout.splitlines() if ln][:20])
+    return "; ".join([ln for ln in stdout.splitlines() if ln][:20])
 
 
 def check_pending(ctx: Ctx, row: QueueRow, js: "JobState", prev: str | None) -> None:
@@ -119,7 +118,7 @@ def check_pending(ctx: Ctx, row: QueueRow, js: "JobState", prev: str | None) -> 
     waited = (ctx.now - js.pend_since) // 60
     ahead = own_jobs_ahead(ctx.cfg, jobid) if reason == "Priority" else []
     note = f"; behind your own {','.join(ahead)} (lower them: scontrol update JobId={ahead[0]} Nice=100)" if ahead else ""
-    where = run_check(str(ctx.cfg.get("pend_check")), jobid) or ""
+    where = run_check(str(ctx.cfg.get("pend_check")), jobid, int(ctx.cfg.get("check_timeout"))) or ""
     announce(ctx, jobid, js, row.name, "PENDING_TOO_LONG", {
         "reason": reason, "pending_hours": str(waited // 60), "pending_minutes": str(waited),
         "submitted": row.submitted, "timelimit": row.limit, "workdir": row.workdir,

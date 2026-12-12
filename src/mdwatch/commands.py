@@ -5,8 +5,7 @@ import stat
 import sys
 from urllib.parse import urlsplit
 
-from . import __version__, fsutil, lease, slurm
-from .collector import beat_time
+from . import __version__, fsutil, overview, slurm
 from .config import SETTINGS
 from .index import open_index
 from .journal import Journal
@@ -127,14 +126,6 @@ def cmd_show(cfg, args) -> int:
     return 0
 
 
-def _hosts(cfg, now: int) -> list[dict]:
-    out = []
-    for path in sorted((cfg.home / "hosts").glob("*")):
-        if path.is_file() and not path.name.endswith(".alerted") and not path.name.startswith("."):
-            out.append({"host": path.name, "age_min": (now - beat_time(path)) // 60})
-    return out
-
-
 def _known_jobs(cfg) -> int:
     try:
         return len(json.loads((cfg.home / "collector" / "state.json").read_text())["jobs"])
@@ -180,9 +171,8 @@ def _shown(key: str, value):
 
 def cmd_status(cfg, args) -> int:
     now = fsutil.now()
-    cur = lease.read_lease(cfg.home)
-    held = None if cur is None else {"host": cur.host, "epoch": cur.epoch, "expires_in": cur.expires - now}
-    hosts, warnings = _hosts(cfg, now), _warnings(cfg)
+    beat = overview.health(cfg, now)
+    held, hosts, warnings = beat["lease"], beat["hosts"], _warnings(cfg)
     index, scheduler, hooks = _index_where(cfg), active(), _hooks_active(cfg)
     clusters = str(cfg.get("clusters")) or "local"
     if "--json" in args.args:
@@ -214,4 +204,144 @@ def cmd_status(cfg, args) -> int:
         print(f"  warnings (last 5 of {cfg.home / 'logs' / 'warnings.log'}):")
         for w in warnings:
             print(f"    {w}")
+    return 0
+
+
+def cmd_campaign(cfg, args) -> int:
+    from . import campaigns, jobs
+
+    usage = ("usage: mdwatch campaign add NAME DIR... [-m DESCRIPTION] | list [--json] "
+             "| show NAME [--json] | remove NAME\n")
+    argv, as_json = _split_json(list(args.args))
+    if not argv:
+        sys.stderr.write(usage)
+        return 2
+    sub, rest = argv[0], argv[1:]
+    if sub == "add":
+        description = ""
+        if "-m" in rest:
+            i = rest.index("-m")
+            if i + 1 >= len(rest):
+                sys.stderr.write(usage)
+                return 2
+            description = rest[i + 1]
+            del rest[i:i + 2]
+        if len(rest) < 2 or as_json:
+            sys.stderr.write(usage)
+            return 2
+        if not campaigns.NAME.fullmatch(rest[0]):
+            sys.stderr.write(f"mdwatch campaign: bad name: {rest[0]}\n")
+            return 2
+        campaigns.add(cfg.home, rest[0], rest[1:], description)
+        return 0
+    if sub == "remove" and len(rest) == 1 and not as_json:
+        if not campaigns.NAME.fullmatch(rest[0]):
+            sys.stderr.write(f"mdwatch campaign: bad name: {rest[0]}\n")
+            return 2
+        if campaigns.remove(cfg.home, rest[0]):
+            return 0
+        sys.stderr.write(f"mdwatch campaign: no such campaign: {rest[0]}\n")
+        return 2
+    if sub == "list" and not rest:
+        chosen = campaigns.load_all(cfg.home)
+    elif sub == "show" and len(rest) == 1:
+        chosen = [c for c in campaigns.load_all(cfg.home) if c.name == rest[0]]
+        if not chosen:
+            sys.stderr.write(f"mdwatch campaign: no such campaign: {rest[0]}\n")
+            return 2
+    else:
+        sys.stderr.write(usage)
+        return 2
+    all_jobs = jobs.summarize(open_index(cfg).records("job_event"))
+    out = [campaigns.summary(c, all_jobs) for c in chosen]
+    if sub == "show":
+        out = out[0]
+    if as_json:
+        print(json.dumps(out))
+        return 0
+    for s in [out] if sub == "show" else out:
+        counts = " ".join(f"{k}={v}" for k, v in sorted(s["counts"].items())) or "no jobs"
+        print(f"{s['name']}  {counts}  {' '.join(s['dirs'])}"
+              + (f"  # {s['description']}" if s["description"] else ""))
+        if sub == "show":
+            for j in s["jobs"]:
+                print(f"  {j['jobid']:<10} {j['phase']:<10} {j['last_state']:<18} {j['name']}")
+    return 0
+
+
+def cmd_attention(cfg, args) -> int:
+    from . import attention
+
+    usage = "usage: mdwatch attention [--all] [--json] | ack ID... -m WHY [--by NAME]\n"
+    argv = list(args.args)
+    if argv and argv[0] == "ack":
+        rest = argv[1:]
+        opts = {}
+        for flag in ("-m", "--by"):
+            if flag in rest:
+                i = rest.index(flag)
+                if i + 1 >= len(rest):
+                    sys.stderr.write(usage)
+                    return 2
+                opts[flag] = rest[i + 1]
+                del rest[i:i + 2]
+        if not rest or not opts.get("-m"):
+            sys.stderr.write(usage)
+            return 2
+        return attention.ack(cfg, rest, opts.get("--by") or str(cfg.get("user")), opts["-m"])
+    rest, as_json = _split_json(argv)
+    show_all = "--all" in rest
+    if [a for a in rest if a != "--all"]:
+        sys.stderr.write(usage)
+        return 2
+    from . import overview
+
+    found = attention.load_with_health(
+        cfg, overview.health(cfg, fsutil.now()), include_closed=show_all)
+    if as_json:
+        print(json.dumps(found))
+        return 0
+    for i in found:
+        flag = "  ESCALATED" if i["escalated"] else ""
+        closed = ""
+        if not i["open"]:
+            c = i["closed_by"]
+            closed = f"  closed by {c['by']}: {c['why']}" if "by" in c else f"  closed by {c['event']}"
+        print(f"{i['id']}  {i['state']}  {i['name']}  since {i['first_ts']}  x{i['count']}{flag}{closed}")
+    return 0
+
+
+def _table(rows: list[list[str]]) -> None:
+    widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+    for r in rows:
+        print("  ".join(c.ljust(w) for c, w in zip(r, widths, strict=True)).rstrip())
+
+
+def cmd_nodes(cfg, args) -> int:
+    from . import nodes
+
+    rest, as_json = _split_json(list(args.args))
+    if rest:
+        sys.stderr.write("usage: mdwatch nodes [--json]\n")
+        return 2
+    rep = nodes.report(cfg, open_index(cfg))
+    if as_json:
+        print(json.dumps(rep))
+        return 0
+    if rep["excluded_error"]:
+        print(f"warning: {rep['excluded_error']}")
+    print("excluded")
+    if rep["excluded"]:
+        _table([["NODE", "LAYER", "PARTITION", "RECHECK", "STATUS", "REASON"],
+                *[[e["node"], e["layer"], e["partition"], e["recheck"], e["status"], e["reason"]]
+                  for e in rep["excluded"]]])
+    else:
+        print("  none")
+    print(f"suspects (SLOW or NODE_FAIL in the last {rep['suspect_days']} days)")
+    if rep["suspects"]:
+        _table([["NODE", "JOBS", "EVENTS", "LAST"],
+                *[[s["node"], ",".join(s["jobs"]), ",".join(s["states"]), s["last_ts"]]
+                  for s in rep["suspects"]]])
+    else:
+        print("  none")
     return 0

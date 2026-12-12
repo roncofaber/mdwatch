@@ -232,10 +232,12 @@ def _check_hosts(cfg: Config, st: CollectorState, emit: Emitter, now: int) -> No
             st.alerted_hosts.add(h)
             mins = age // 60
             warn_once(cfg, f"host {h}: no watch pass for {mins} min (login node down or rebooted, or its timer stopped)")
+            emit.host_event(h, "HOST_DOWN")
             emit.notify_host("HOST_DOWN", f"mdwatch stopped on {h} {mins} min ago: node down or rebooted, "
                              f"or its timer stopped. Jobs are still watched from {me}.")
         elif h in st.alerted_hosts:
             st.alerted_hosts.discard(h)
+            emit.host_event(h, "HOST_BACK")
             emit.notify_host("HOST_BACK", f"mdwatch is running again on {h}")
 
 

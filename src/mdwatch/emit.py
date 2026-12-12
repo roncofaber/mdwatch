@@ -90,6 +90,12 @@ class Emitter:
             prio = 5
         self.queue.append((prio, state, f"job {jobid} ({name}): {state}{' ' + detail if detail else ''}"))
 
+    def host_event(self, host: str, state: str) -> None:
+        try:
+            self.journal.append("host_event", {"host_name": host, "state": state}, epoch=self.epoch)
+        except OSError as e:
+            print(f"mdwatch: journal write failed for host {host} {state}: {e}", file=sys.stderr)
+
     def notify_host(self, state: str, text: str) -> None:
         if not self.cfg.get("ntfy_topic") or state not in str(self.cfg.get("ntfy_states")).split():
             return

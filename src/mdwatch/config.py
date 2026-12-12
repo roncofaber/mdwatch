@@ -27,6 +27,7 @@ SETTINGS: dict[str, tuple[type, object]] = {
     "hostname": (str, lambda: socket.gethostname().split(".")[0]),
     "probes_dir": (str, ""),
     "probe_timeout": (int, 20),
+    "check_timeout": (int, 120),
     "hook_timeout": (int, 30),
     "walltime_warn": (int, 90),
     "stall_minutes": (int, 0),
@@ -40,11 +41,16 @@ SETTINGS: dict[str, tuple[type, object]] = {
     "keep_hours": (int, 48),
     "event_days": (int, 60),
     "slow_check": (str, ""),
+    "excluded_cmd": (str, ""),
     "wait_interval": (int, 20),
     "interval": (int, 60),
     "lease_settle": (int, 2),
+    "attention_timeout": (int, 30),
+    "attention_days": (int, 14),
     "index": (str, ""),
 }
+
+_POSITIVE = ("probe_timeout", "check_timeout")
 
 
 class ConfigError(Exception):
@@ -140,6 +146,8 @@ def load_config(environ: Mapping[str, str] = os.environ) -> Config:
         for key, raw in found.items():
             if key in SETTINGS:
                 values[key] = _coerce(key, raw, file)
+                if key in _POSITIVE and values[key] <= 0:
+                    raise ConfigError(file, f"{key}: must be greater than 0, got {raw!r}")
                 sources[key] = name
 
     hooks_dir = home / "hooks.d"
