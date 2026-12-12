@@ -178,13 +178,13 @@ def test_install_is_idempotent_and_falls_back_to_systemd(cfg, sched, tmp_path, m
     assert main(["remove"]) == 0 and not unit.exists() and scheduler.active() == "none"
 
 
-def test_same_second_legacy_events_keep_their_order(cfg, legacy, sched, tmp_path, newbin):
-    for state in ("STARTED", "TIMEOUT"):
+def test_same_second_legacy_events_follow_the_job_lifecycle(cfg, legacy, sched, tmp_path, newbin):
+    for state in ("SUBMITTED", "STARTED", "FINISHED"):
         (legacy / f"events/2026-01-01T020000Z_1105_{state}.json").write_text(json.dumps(
             {"timestamp": "2026-01-01T02:00:00Z", "jobid": "1105", "name": "x", "state": state}))
     go(cfg, legacy, tmp_path, newbin)
     idx = open_index(cfg)
-    assert idx.latest_states()["1105"] == "TIMEOUT" and idx.latest_event("1105")["state"] == "TIMEOUT"
+    assert idx.latest_states()["1105"] == "FINISHED" and idx.latest_event("1105")["state"] == "FINISHED"
     rec = idx.db.execute("select ts from records where id like 'legacy:%1105_STARTED'").fetchone()[0]
     assert rec == "2026-01-01T02:00:00Z"
     epochs = [json.loads(ln)["collector_epoch"] for f in (cfg.home / "journal").rglob("*.ndjson")

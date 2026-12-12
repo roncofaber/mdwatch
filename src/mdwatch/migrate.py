@@ -76,11 +76,18 @@ def _event_ts(body: dict, src: Path) -> str:
         return fsutil.iso(int(src.stat().st_mtime))
 
 
+def _rank(state: str) -> int:
+    if state in TERMINAL:
+        return 4
+    return {"SUBMITTED": 0, "REQUEUED": 1, "STARTED": 2}.get(state, 3)
+
+
 def _copy_events(cfg: Config, legacy_state: Path, report: list[str]) -> dict[str, dict[str, int]]:
     counts: dict[str, dict[str, int]] = {}
     journal = Journal(cfg.home, str(cfg.get("hostname")))
     (cfg.home / "events").mkdir(parents=True, exist_ok=True)
     n = 0
+    entries: list[tuple[tuple[str, str, int], Path, dict, str]] = []
     for src in sorted((legacy_state / "events").glob("*.json")):
         shutil.copy2(src, cfg.home / "events" / src.name)
         n += 1
@@ -98,8 +105,11 @@ def _copy_events(cfg: Config, legacy_state: Path, report: list[str]) -> dict[str
         if jobid and state:
             by_state = counts.setdefault(jobid, {})
             by_state[state] = by_state.get(state, 0) + 1
+        ts = _event_ts(body, src)
+        entries.append(((ts, jobid, _rank(state)), src, body, ts))
+    for _, src, body, ts in sorted(entries, key=lambda e: e[0]):
         journal.append("job_event", {k: v for k, v in body.items() if k not in RESERVED},
-                       id=f"legacy:{src.stem}", ts=_event_ts(body, src))
+                       id=f"legacy:{src.stem}", ts=ts)
     report.append(f"events: {n} copied with their times and journaled")
     return counts
 
