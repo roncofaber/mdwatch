@@ -99,7 +99,9 @@ def cmd_wait(cfg: Config, args) -> int:
                         return 2
                     dirs.append(os.path.realpath(val))
             else:
-                ids.append(a.split(".", 1)[0])
+                jid = a.split(".", 1)[0]
+                if jid not in ids:
+                    ids.append(jid)
                 i += 1
     except ValueError:
         sys.stderr.write(WAIT_USAGE)

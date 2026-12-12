@@ -130,4 +130,7 @@ def main(argv: list[str] | None = None) -> int:
         except ConfigError as e:
             sys.stderr.write(f"mdwatch: {e}\n")
             return 2
-    return command(cfg, argparse.Namespace(args=rest))
+    try:
+        return command(cfg, argparse.Namespace(args=rest))
+    except KeyboardInterrupt:
+        return 130
