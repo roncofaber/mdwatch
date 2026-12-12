@@ -13,9 +13,9 @@ MARK = "# MDWATCH"
 
 HOOK = """\
 #!/usr/bin/env bash
-# mdwatch hook: append every event as one line to the state directory's hooks.log
+# mdwatch hook: append every event as one line to hooks.log in the mdwatch home
 event=$(tr -d '\\n' | tr -s ' ') || exit 0
-echo "$(date -u +%FT%T) $event" >> "${MDWATCH_STATE_DIR:-$HOME/.mdwatch}/hooks.log"
+echo "$(date -u +%FT%T) $event" >> "${MDWATCH_HOME:-$HOME/.mdwatch}/hooks.log"
 """
 
 

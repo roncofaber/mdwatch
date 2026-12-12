@@ -34,25 +34,21 @@ def test_default_index_is_per_home(home, tmp_path):
 
 def test_precedence(home, tmp_path):
     (home / "config.toml").write_text("rate_drop = 30\n")
-    envfile = tmp_path / "config.env"
-    envfile.write_text("MDWATCH_RATE_DROP=40\nMDWATCH_AGENT_MODEL=x\n")
-    toml_only = env(home, tmp_path)
-    with_file = env(home, tmp_path, MDWATCH_CONFIG=str(envfile))
-    with_env = {**with_file, "MDWATCH_RATE_DROP": "50"}
-    cfgs = [load_config(e) for e in (toml_only, with_file, with_env)]
-    assert [c.get("rate_drop") for c in cfgs] == [30, 40, 50]
-    assert [c.sources["rate_drop"] for c in cfgs] == ["config.toml", "config.env", "env"]
+    with_env = {**env(home, tmp_path), "MDWATCH_RATE_DROP": "50"}
+    cfgs = [load_config(e) for e in (env(home, tmp_path), with_env)]
+    assert [c.get("rate_drop") for c in cfgs] == [30, 50]
+    assert [c.sources["rate_drop"] for c in cfgs] == ["config.toml", "env"]
 
 
-def test_config_env_quotes_and_comments(home, tmp_path):
-    envfile = tmp_path / "config.env"
-    envfile.write_text(
-        '# c\nexport MDWATCH_SLOW_CHECK="/x/lrc-job-nodes -s"  # trailing\n'
-        "MDWATCH_NTFY_TOPIC='t'\nOTHER=1\n"
-    )
-    cfg = load_config(env(home, tmp_path, MDWATCH_CONFIG=str(envfile)))
-    assert cfg.get("slow_check") == "/x/lrc-job-nodes -s"
-    assert cfg.get("ntfy_topic") == "t"
+def test_hook_env_table(home, tmp_path):
+    assert load_config(env(home, tmp_path)).hook_env == {}
+    (home / "config.toml").write_text('rate_drop = 30\n[hook_env]\nMDWATCH_AGENT_MODEL = "m"\nOPENCODE_BIN = "/x/oc"\n')
+    cfg = load_config(env(home, tmp_path))
+    assert cfg.hook_env == {"MDWATCH_AGENT_MODEL": "m", "OPENCODE_BIN": "/x/oc"}
+    assert cfg.get("rate_drop") == 30
+    (home / "config.toml").write_text("[hook_env]\nN = 1\n")
+    with pytest.raises(ConfigError, match=r"hook_env.N: expected str"):
+        load_config(env(home, tmp_path))
 
 
 def test_bad_toml_names_file_and_line(home, tmp_path):
@@ -82,7 +78,7 @@ def test_broken_toml_does_not_block_version(run, tmp_path, monkeypatch, capsys):
     assert err.startswith("mdwatch: ") and "config.toml" in err
 
 
-def test_ntfy_states_default_matches_bash(home, tmp_path):
+def test_ntfy_states_default_matches_documented_list(home, tmp_path):
     assert load_config(env(home, tmp_path)).get("ntfy_states") == (
         "STARTED REQUEUED PENDING_TOO_LONG DEPENDENCY_NEVER_SATISFIED NEAR_TIMEOUT STALLED SLOW "
         "SHORT_OF_TARGET HOST_DOWN HOST_BACK FINISHED FAILED TIMEOUT CANCELLED OUT_OF_MEMORY "
@@ -96,10 +92,3 @@ def test_unknown_toml_setting_rejected_tables_ignored(home, tmp_path):
     (home / "config.toml").write_text("rate_dorp = 30\n")
     with pytest.raises(ConfigError, match=r"config.toml.*unknown setting: rate_dorp"):
         load_config(env(home, tmp_path))
-
-
-def test_config_env_unquoted_equals_and_comment(home, tmp_path):
-    envfile = tmp_path / "config.env"
-    envfile.write_text("MDWATCH_SLOW_CHECK=cmd --opt=1 # note\n")
-    cfg = load_config(env(home, tmp_path, MDWATCH_CONFIG=str(envfile)))
-    assert cfg.get("slow_check") == "cmd --opt=1"

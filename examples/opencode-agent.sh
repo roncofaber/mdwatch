@@ -20,13 +20,13 @@
 # - runs a dedicated read-only "mdwatch" agent: reads anywhere, runs only
 #   inspection commands, cannot edit files, submit, cancel or fetch the web
 #
-# Config (config.env):
+# Settings, from the hook environment (put them in the [hook_env] table of config.toml):
 #   MDWATCH_AGENT_MODEL   opencode provider/model; default: opencode's configured model
+#   OPENCODE_BIN          opencode executable; default ~/.opencode/bin/opencode, then PATH
+#   MDWATCH_NTFY_TOPIC, MDWATCH_NTFY_URL: exported by mdwatch from ntfy_topic and ntfy_url
 #   MDWATCH_AGENT_ENV     file sourced for API keys (default ~/.secrets.env);
 #                         systemd timers and cron do not load shell profiles
 
-# shellcheck disable=SC1090
-source "${MDWATCH_CONFIG:-$HOME/.config/mdwatch/config.env}" 2>/dev/null || true
 event=$(cat) || true
 
 field() {
@@ -41,7 +41,7 @@ workdir=$(field workdir)
 stdout=$(field stdout)
 stderr=$(field stderr)
 
-state_dir="${MDWATCH_STATE_DIR:-${MDWATCH_HOME:-$HOME/.mdwatch}}"
+state_dir="${MDWATCH_HOME:-$HOME/.mdwatch}"
 marker_dir="$state_dir/agent_handled"
 log_dir="$state_dir/agent_logs"
 mkdir -p "$marker_dir" "$log_dir"

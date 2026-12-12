@@ -58,6 +58,7 @@ class Config:
     hooks_dir: Path
     probe_dirs: list[Path]
     index_path: Path
+    hook_env: dict[str, str]
     values: dict[str, object]
     sources: dict[str, str]
 
@@ -85,34 +86,6 @@ def _coerce(key: str, raw: object, file: object) -> object:
     return value
 
 
-def _unquote(v: str) -> str:
-    v = v.strip()
-    if v[:1] in ("'", '"'):
-        end = v.find(v[0], 1)
-        if end > 0:
-            return v[1:end]
-    return v.split(" #", 1)[0].strip()
-
-
-def _read_env_file(path: Path) -> dict[str, str]:
-    out: dict[str, str] = {}
-    try:
-        text = path.read_text()
-    except OSError as e:
-        raise ConfigError(path, e.strerror or str(e)) from None
-    for line in text.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("export "):
-            line = line[7:].lstrip()
-        key, sep, value = line.partition("=")
-        key = key.strip()
-        if sep and key.startswith("MDWATCH_"):
-            out[key[8:].lower()] = _unquote(value)
-    return out
-
-
 def _read_toml(path: Path) -> dict[str, object]:
     try:
         with path.open("rb") as f:
@@ -121,6 +94,16 @@ def _read_toml(path: Path) -> dict[str, object]:
         raise ConfigError(path, str(e)) from None
     except OSError as e:
         raise ConfigError(path, e.strerror or str(e)) from None
+
+
+def _hook_env(data: dict[str, object], path: Path) -> dict[str, str]:
+    table = data.get("hook_env", {})
+    if not isinstance(table, dict):
+        raise ConfigError(path, f"hook_env: expected a table, got {table!r}")
+    for key, value in table.items():
+        if not isinstance(value, str):
+            raise ConfigError(path, f"hook_env.{key}: expected str, got {value!r}")
+    return dict(table)
 
 
 def _scalars(data: dict[str, object], path: Path) -> dict[str, object]:
@@ -138,15 +121,13 @@ def load_config(environ: Mapping[str, str] = os.environ) -> Config:
     user_home = Path(environ.get("HOME") or Path.home())
     home = Path(environ.get("MDWATCH_HOME") or user_home / ".mdwatch")
     toml_path = home / "config.toml"
-    env_path = Path(environ.get("MDWATCH_CONFIG") or user_home / ".config/mdwatch/config.env")
 
     layers: list[tuple[str, object, dict[str, object]]] = []
+    hook_env: dict[str, str] = {}
     if toml_path.exists():
         data = _read_toml(toml_path)
         layers.append(("config.toml", toml_path, _scalars(data, toml_path)))
-    read_env = "MDWATCH_CONFIG" in environ or not toml_path.exists()
-    if read_env and env_path.is_file():
-        layers.append(("config.env", env_path, _read_env_file(env_path)))
+        hook_env = _hook_env(data, toml_path)
     envvars = {k[8:].lower(): v for k, v in environ.items() if k.startswith("MDWATCH_")}
     layers.append(("env", "environment", envvars))
 
@@ -161,13 +142,12 @@ def load_config(environ: Mapping[str, str] = os.environ) -> Config:
                 values[key] = _coerce(key, raw, file)
                 sources[key] = name
 
-    hooks_dir = Path(environ.get("MDWATCH_HOOKS_DIR") or home / "hooks.d")
+    hooks_dir = home / "hooks.d"
     probe_dirs = [Path(str(values["probes_dir"]))] if values["probes_dir"] else []
     probe_dirs += [
         home / "probes",
-        user_home / ".config/mdwatch/probes.d",
         Path(__file__).resolve().parents[2] / "probes",
     ]
     digest = hashlib.sha1(str(home.resolve()).encode()).hexdigest()[:12]
     index = values["index"] or f"/tmp/mdwatch-{os.getuid()}/index-{digest}.sqlite"
-    return Config(home, hooks_dir, probe_dirs, Path(str(index)), values, sources)
+    return Config(home, hooks_dir, probe_dirs, Path(str(index)), hook_env, values, sources)

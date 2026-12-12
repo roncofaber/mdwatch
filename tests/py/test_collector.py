@@ -156,7 +156,7 @@ def test_pend_repeat_zero_warns_once(home, fake_slurm, cfg, monkeypatch):
     assert len(_pend_polls(monkeypatch, cfg, [t0, t0 + 120, t0 + 100 * 3600])) == 1
 
 
-def test_pend_at_survives_reseed_and_legacy_pend_flag(home, fake_slurm, cfg, monkeypatch):
+def test_pend_at_survives_reseed(home, fake_slurm, cfg, monkeypatch):
     import json
 
     from mdwatch.collector import load_state
@@ -168,6 +168,6 @@ def test_pend_at_survives_reseed_and_legacy_pend_flag(home, fake_slurm, cfg, mon
     assert json.loads(state.read_text())["jobs"]["301"]["pend_at"] == t0 + 120
     state.unlink()
     assert load_state(home, open_index(cfg)).jobs["301"].pend_at is not None
-    state.write_text('{"jobs": {"301": {"state": "PENDING", "flags": ["pend"], "time": 55}}}')
+    state.write_text('{"jobs": {"301": {"state": "PENDING", "time": 55}}}')
     js = load_state(home, open_index(cfg)).jobs["301"]
-    assert (js.pend_at, js.flags) == (55, set())
+    assert (js.pend_at, js.flags, js.tags, js.rate, js.paths, js.counts) == (None, set(), [], None, None, {})

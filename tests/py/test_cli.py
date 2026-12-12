@@ -8,7 +8,7 @@ SRC = Path(__file__).resolve().parents[2] / "src"
 
 
 def test_version(run):
-    assert run("version").stdout == "mdwatch 0.17.0\n"
+    assert run("version").stdout == "mdwatch 0.18.0\n"
 
 
 def test_old_python_is_refused():
@@ -58,4 +58,4 @@ def test_shim_skips_a_python_older_than_3_12(run, tmp_path, monkeypatch):
     old.write_text("#!/bin/sh\nexit 1\n")
     old.chmod(0o755)
     monkeypatch.setenv("MDWATCH_PYTHON", str(old))
-    assert run("version").stdout == "mdwatch 0.17.0\n"
+    assert run("version").stdout == "mdwatch 0.18.0\n"

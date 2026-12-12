@@ -8,19 +8,22 @@ source "$here/fakebin.sh"
 pass=0 fail=0
 setup() {
     T=$(mktemp -d)
-    export FAKE_DIR="$T/fake" MDWATCH_STATE_DIR="$T/state" MDWATCH_CONFIG="$T/config.env"
-    export MDWATCH_HOOKS_DIR="$T/hooks" HOME="$T/home" MDWATCH_USER=tester
+    export FAKE_DIR="$T/fake" HOME="$T/home" MDWATCH_USER=tester
     export MDWATCH_HOME="$T/state" MDWATCH_LEASE_SETTLE=0 MDWATCH_INDEX="$T/index.sqlite"
     unset MDWATCH_NOW MDWATCH_SELF
-    mkdir -p "$FAKE_DIR/out" "$MDWATCH_HOOKS_DIR" "$HOME"
+    mkdir -p "$FAKE_DIR/out" "$MDWATCH_HOME/hooks.d" "$HOME"
     make_fakebin "$T/bin"
     export PATH="$T/bin:$ORIG_PATH"
     : > "$FAKE_DIR/squeue.txt"; : > "$FAKE_DIR/sacct.txt"
 }
+conf() {
+    local f="$MDWATCH_HOME/config.toml"
+    { grep -v "^$1 = " "$f" 2>/dev/null; printf '%s = "%s"\n' "$1" "$2"; } > "$f.new"; mv "$f.new" "$f"
+}
 watch() { "$MDWATCH" watch >/dev/null 2>&1; }
 tick() { MDWATCH_NOW=$(( ${MDWATCH_NOW:-$(date +%s)} + ${1:-1500} )); export MDWATCH_NOW; }
 jstatus() { "$MDWATCH" status --json | python3 -c "import json,sys; print(json.load(sys.stdin)$1)"; }
-events() { ls "$MDWATCH_STATE_DIR/events" 2>/dev/null | sed 's/^[0-9TZ-]*_//; s/\.json$//' | sort | tr '\n' ' '; }
+events() { ls "$MDWATCH_HOME/events" 2>/dev/null | sed 's/^[0-9TZ-]*_//; s/\.json$//' | sort | tr '\n' ' '; }
 check() {
     if [[ "$2" == "$3" ]]; then pass=$((pass + 1)); echo "ok   $1"
     else fail=$((fail + 1)); echo "FAIL $1"; echo "     expected: $3"; echo "     got:      $2"; fi
@@ -42,7 +45,7 @@ echo "101|COMPLETED|sim|00:30:00|n1|0:0|$T/w|$T/w/o|$T/w/e|01:00:00|01:00:00|4|4
 echo "101.batch|2G" > "$FAKE_DIR/rss.txt"
 watch
 check "completion emits FINISHED" "$(events)" "101_FINISHED 101_STARTED 101_SUBMITTED "
-f=$(ls "$MDWATCH_STATE_DIR"/events/*101_FINISHED.json)
+f=$(ls "$MDWATCH_HOME"/events/*101_FINISHED.json)
 check "cpu efficiency" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["cpu_efficiency"], e["time_used"], e["max_rss"])' "$f")" "50% 50% 2.0G"
 watch
 check "terminal event not repeated" "$(events)" "101_FINISHED 101_STARTED 101_SUBMITTED "
@@ -83,7 +86,7 @@ printf '%s\n' "420|PENDING|stuck||0:00|3-00:00:00|$T/w|ReqNodeNotAvail, Unavaila
     "421|PENDING|seg2||0:00|3-00:00:00|$T/w|Dependency|$old|mdwatch:pend_warn=2" > "$FAKE_DIR/squeue.txt"
 watch; watch
 check "PENDING_TOO_LONG once, not while on a dependency" "$(events)" "420_PENDING_TOO_LONG 420_SUBMITTED 421_SUBMITTED "
-f=$(ls "$MDWATCH_STATE_DIR"/events/*420_PENDING_TOO_LONG.json)
+f=$(ls "$MDWATCH_HOME"/events/*420_PENDING_TOO_LONG.json)
 check "pending event carries the reason" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["reason"], e["pending_hours"])' "$f")" "ReqNodeNotAvail, UnavailableNodes:n1 3"
 echo "421|PENDING|seg2||0:00|3-00:00:00|$T/w|Priority|$old|mdwatch:pend_warn=2" > "$FAKE_DIR/squeue.txt"
 watch
@@ -95,13 +98,13 @@ old=$(date -d '-3 hours' +%FT%T)
 echo "425|PENDING|eq||0:00|3-00:00:00|$T/w|Priority|$old|mdwatch:pend_warn=1h" > "$FAKE_DIR/squeue.txt"
 printf '%s\n' "425|dirac1|14017|Priority" "426|dirac1|14066|Priority" "427|etna|14100|Priority" "428|dirac1|14200|Dependency" > "$FAKE_DIR/squeue_prio.txt"
 watch
-f=$(ls "$MDWATCH_STATE_DIR"/events/*425_PENDING_TOO_LONG.json)
+f=$(ls "$MDWATCH_HOME"/events/*425_PENDING_TOO_LONG.json)
 check "pending event names own jobs ahead in the partition" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ahead_own"])' "$f")" "426"
 
 # pend_warn units, percent of the limit with clamps, config default, off, invalid values, never-satisfied deps
 setup
 old=$(date -d '-3 hours' +%FT%T)
-echo "MDWATCH_PEND_WARN=2h" > "$MDWATCH_CONFIG"
+conf pend_warn 2h
 printf '%s\n' "430|PENDING|min||0:00|3-00:00:00|$T/w|Priority|$old|mdwatch:pend_warn=90m" \
     "431|PENDING|clamp||0:00|3-00:00:00|$T/w|Priority|$old|mdwatch:pend_warn=25%:1h:12h" \
     "432|PENDING|pct||0:00|4:00:00|$T/w|Priority|$old|mdwatch:pend_warn=50%" \
@@ -136,16 +139,16 @@ check "running back to pending is REQUEUED" "$(events)" "700_REQUEUED 700_STARTE
 
 # hooks: state filter and detached execution
 setup
-cat > "$MDWATCH_HOOKS_DIR/10-fail.sh" <<'H'
+cat > "$MDWATCH_HOME/hooks.d/10-fail.sh" <<'H'
 #!/usr/bin/env bash
 # mdwatch-states: FAILED
 cat >> "$FAKE_DIR/hook.log"
 H
-cat > "$MDWATCH_HOOKS_DIR/20-slow.sh" <<'H'
+cat > "$MDWATCH_HOME/hooks.d/20-slow.sh" <<'H'
 #!/usr/bin/env bash
 sleep 5
 H
-chmod +x "$MDWATCH_HOOKS_DIR"/*.sh
+chmod +x "$MDWATCH_HOME"/hooks.d/*.sh
 echo "800|PENDING|h||0:00|1:00:00|$T/w|None||(null)" > "$FAKE_DIR/squeue.txt"; watch
 : > "$FAKE_DIR/squeue.txt"
 echo "800|FAILED|h|00:00:01|n1|1:0|$T/w|||00:10:00|0:01|1|1G|" > "$FAKE_DIR/sacct.txt"
@@ -155,7 +158,7 @@ check "hook state filter" "$(grep -c '"state"' "$FAKE_DIR/hook.log")" "1"
 
 # notifications are batched per poll
 setup
-echo 'MDWATCH_NTFY_TOPIC=t' > "$MDWATCH_CONFIG"
+conf ntfy_topic t
 printf '%s\n' "900|RUNNING|a|n1|1:00|1:00:00|$T/w|None||(null)" "901|RUNNING|b|n1|1:00|1:00:00|$T/w|None||mdwatch:notify=off" "902|RUNNING|c|n1|1:00|1:00:00|$T/w|None||(null)" > "$FAKE_DIR/squeue.txt"
 watch
 check "one push for a burst, notify=off respected" "$(grep -c ^CALL "$FAKE_DIR/curl.log") $(grep -c "2 job events" "$FAKE_DIR/curl.log")" "1 1"
@@ -171,13 +174,13 @@ still waiting on: 951  rc=1"
 
 # wait --dir follows the jobs under a folder; --on returns 3 on a warning event raised after the wait started
 setup
-mkdir -p "$T/p/a" "$T/q" "$MDWATCH_STATE_DIR/events"
+mkdir -p "$T/p/a" "$T/q" "$MDWATCH_HOME/events"
 printf '%s\n' "980|RUNNING|a|n1|1:00|1:00:00|$T/p/a|None||(null)" "981|RUNNING|b|n1|1:00|1:00:00|$T/q|None||(null)" > "$FAKE_DIR/squeue.txt"
 echo "980|COMPLETED|a|00:00:01|n1|0:0|$T/p/a|||00:10:00|0:01|1|1G|" > "$FAKE_DIR/sacct.txt"
 check "wait --dir picks the jobs under the folder" "$("$MDWATCH" wait --dir "$T/p" --timeout 5)" "980 FINISHED"
-echo '{}' > "$MDWATCH_STATE_DIR/events/2026-01-01T000000Z_981_SLOW.json"
-touch -d '-1 hour' "$MDWATCH_STATE_DIR/events/2026-01-01T000000Z_981_SLOW.json"
-( sleep 2; echo '{}' > "$MDWATCH_STATE_DIR/events/2026-01-01T000001Z_981_SLOW.json" ) &
+echo '{}' > "$MDWATCH_HOME/events/2026-01-01T000000Z_981_SLOW.json"
+touch -d '-1 hour' "$MDWATCH_HOME/events/2026-01-01T000000Z_981_SLOW.json"
+( sleep 2; echo '{}' > "$MDWATCH_HOME/events/2026-01-01T000001Z_981_SLOW.json" ) &
 out=$("$MDWATCH" wait 981 --on SLOW,STALLED --timeout 30 2>/dev/null); rc=$?
 check "wait --on returns on a new warning event only" "$out rc=$rc" "981 SLOW rc=3"
 
@@ -191,7 +194,7 @@ check "an expected cancel is not a failure" "$out rc=$rc" "990 CANCELLED_EXPECTE
 991 FINISHED rc=0"
 echo "990|RUNNING|c|n1|1:00|1:00:00|$T/w|None||(null)" > "$FAKE_DIR/squeue.txt"; watch
 : > "$FAKE_DIR/squeue.txt"; watch
-check "CANCELLED event carries the reason" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["cancel_reason"])' "$(ls "$MDWATCH_STATE_DIR"/events/*990_CANCELLED.json)")" "bad nodes"
+check "CANCELLED event carries the reason" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["cancel_reason"])' "$(ls "$MDWATCH_HOME"/events/*990_CANCELLED.json)")" "bad nodes"
 
 # a wait hands its unreported jobs to a newer installed version
 setup
@@ -234,9 +237,9 @@ cp "$T/sacct.fake" "$T/bin/sacct"; tick 60; watch
 first=$(sacct_s 1p)
 check "a failed sacct keeps the catch-up window" "$(sacct_s '$p')" "${first:-no -S call logged}"
 
-# show and wait honour config.env clusters
+# show and wait honour config.toml clusters
 setup
-printf 'MDWATCH_CLUSTERS=lr\n' > "$MDWATCH_CONFIG"
+conf clusters lr
 echo "960|RUNNING|w|n1|1:00|1:00:00|$T/w|None||(null)" > "$FAKE_DIR/squeue.txt"
 watch; sleep 1
 : > "$FAKE_DIR/squeue.txt"
@@ -249,7 +252,7 @@ check "show and wait pass -M to sacct" "$(grep -vc -- '-M lr' "$FAKE_DIR/sacct.l
 
 # hosts sharing the state dir: a stale heartbeat is reported once, and again when it comes back
 setup
-echo 'MDWATCH_NTFY_TOPIC=t' > "$MDWATCH_CONFIG"
+conf ntfy_topic t
 t0=$(date +%s)
 MDWATCH_NOW=$((t0 - 1200)) MDWATCH_HOSTNAME=login2 watch
 MDWATCH_NOW=$t0 MDWATCH_HOSTNAME=login1 watch; MDWATCH_NOW=$((t0 + 60)) MDWATCH_HOSTNAME=login1 watch
@@ -259,7 +262,7 @@ check "host back is reported" "$(grep -c 'running again on login2' "$FAKE_DIR/cu
 
 # subcommand --help prints the usage instead of running the subcommand
 setup
-check "subcommand --help prints usage" "$("$MDWATCH" events --help 2>&1 | head -n 1) $("$MDWATCH" watch --help >/dev/null; ls "$MDWATCH_STATE_DIR" 2>/dev/null | wc -l)" "mdwatch - SLURM job event watcher with a local hook system. 0"
+check "subcommand --help prints usage" "$("$MDWATCH" events --help 2>&1 | head -n 1) $("$MDWATCH" watch --help >/dev/null; ls "$MDWATCH_HOME/events" 2>/dev/null | wc -l)" "mdwatch - SLURM job event watcher with a local hook system. 0"
 
 # rate=: SLOW, repeated every MDWATCH_SLOW_REPEAT hours, when the LAMMPS log advances too slowly after warm-up; a healthy rate stays quiet
 lmplog() {  # lmplog FILE STEP [multi]
@@ -270,7 +273,7 @@ lmplog() {  # lmplog FILE STEP [multi]
 }
 setup
 printf '#!/usr/bin/env bash\necho "n2 SLOW_CLOCK 799MHz job $1"\n' > "$T/bin/nodecheck"; chmod +x "$T/bin/nodecheck"
-printf 'MDWATCH_NTFY_TOPIC=t\nMDWATCH_SLOW_CHECK=nodecheck\n' > "$MDWATCH_CONFIG"
+conf ntfy_topic t; conf slow_check nodecheck
 mkdir -p "$T/w" "$T/v"
 lmplog "$T/w/log.lammps" 1000; lmplog "$T/v/log.lammps" 1000 multi
 printf '%s\n' "600|RUNNING|slow|n1,n2|30:00|4:00:00|$T/w|None||mdwatch:rate=10" \
@@ -282,7 +285,7 @@ tick
 lmplog "$T/w/log.lammps" 2000; lmplog "$T/v/log.lammps" 16000 multi
 watch
 check "SLOW when the rate drops, not for a healthy job" "$(events)" "600_SLOW 600_STARTED 601_STARTED 602_STARTED "
-f=$(ls "$MDWATCH_STATE_DIR"/events/*600_SLOW.json)
+f=$(ls "$MDWATCH_HOME"/events/*600_SLOW.json)
 check "SLOW carries nodes and rates" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["node"], e["expected_rate"], float(e["rate"]) < 1, e["severe"])' "$f")" "n1,n2 10 True 1"
 check "a severe SLOW pushes at urgent priority" "$(grep -c 'Priority: 5' "$FAKE_DIR/curl.log")" "1"
 check "SLOW names the suspects from MDWATCH_SLOW_CHECK" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["suspect_nodes"])' "$f") $(grep -c 'suspects: n2 SLOW_CLOCK' "$FAKE_DIR/curl.log")" "n2 SLOW_CLOCK 799MHz job 600 1"
@@ -291,10 +294,10 @@ watch
 check "SLOW does not repeat within MDWATCH_SLOW_REPEAT" "$(events)" "600_SLOW 600_STARTED 601_STARTED 602_STARTED "
 tick 14400; lmplog "$T/w/log.lammps" 2200
 watch
-check "SLOW repeats while the job stays slow" "$(cat "$MDWATCH_STATE_DIR"/events/*600_SLOW.json | grep -c '"repeat": *"1"')" "1"
+check "SLOW repeats while the job stays slow" "$(cat "$MDWATCH_HOME"/events/*600_SLOW.json | grep -c '"repeat": *"1"')" "1"
 printf '%s\n' "605|RUNNING|again|n2,n1|1:00|4:00:00|$T/w|None||(null)" "606|RUNNING|other|n1,n3|1:00|4:00:00|$T/w|None||(null)" >> "$FAKE_DIR/squeue.txt"
 watch
-check "a job starting on a SLOW job's nodes is flagged" "$(python3 -c 'import json,sys; print([json.load(open(f)).get("slow_nodes_of", "") for f in sys.argv[1:]])' "$MDWATCH_STATE_DIR"/events/*_60[56]_STARTED.json)" "['600', '']"
+check "a job starting on a SLOW job's nodes is flagged" "$(python3 -c 'import json,sys; print([json.load(open(f)).get("slow_nodes_of", "") for f in sys.argv[1:]])' "$MDWATCH_HOME"/events/*_60[56]_STARTED.json)" "['600', '']"
 
 # a log larger than a pipe buffer must not abort the pass with SIGPIPE
 setup
@@ -325,29 +328,29 @@ for step in 2000 3000; do
 done
 check "SHORT_OF_TARGET needs two short projections" "$first" "620_STARTED 621_STARTED "
 check "SHORT_OF_TARGET only for the run that falls short" "$(events)" "620_SHORT_OF_TARGET 620_STARTED 621_STARTED "
-f=$(ls "$MDWATCH_STATE_DIR"/events/*620_SHORT_OF_TARGET.json)
+f=$(ls "$MDWATCH_HOME"/events/*620_SHORT_OF_TARGET.json)
 check "SHORT_OF_TARGET carries the projection" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["target"], e["stop_after"], e["remaining_seconds"], int(e["projected_step"]) < 100000)' "$f")" "100000 3600 1800 True"
 
 # probe=NAME: a user probe drives rate= and adds its keys to SLOW and terminal events
 setup
-mkdir -p "$T/w" "$HOME/.config/mdwatch/probes.d"
-cat > "$HOME/.config/mdwatch/probes.d/counter" <<'SH'
+mkdir -p "$T/w" "$MDWATCH_HOME/probes"
+cat > "$MDWATCH_HOME/probes/counter" <<'SH'
 #!/usr/bin/env bash
 [[ $1 == progress ]] && printf 'step=%s\nlog=%s\nphase=md\n' "$(cat "$2/progress")" "$2/progress"
 [[ $1 == final ]] && echo "frames=7"
 SH
-chmod +x "$HOME/.config/mdwatch/probes.d/counter"
+chmod +x "$MDWATCH_HOME/probes/counter"
 echo 100 > "$T/w/progress"
 printf '%s\n' "610|RUNNING|gmx|n1|30:00|4:00:00|$T/w|None||mdwatch:rate=10,probe=counter" \
     "611|RUNNING|typo|n2|30:00|4:00:00|$T/w|None||mdwatch:rate=10,probe=nosuch" > "$FAKE_DIR/squeue.txt"
 watch; tick; echo 200 > "$T/w/progress"; watch; watch
-f=$(ls "$MDWATCH_STATE_DIR"/events/*610_SLOW.json 2>/dev/null)
+f=$(ls "$MDWATCH_HOME"/events/*610_SLOW.json 2>/dev/null)
 check "user probe drives SLOW and adds its keys" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["phase"], e["log"].endswith("progress"))' "$f" 2>&1)" "md True"
 check "unknown probe is reported once" "$("$MDWATCH" status | grep -c "unknown probe 'nosuch'")" "1"
 : > "$FAKE_DIR/squeue.txt"
 echo "610|COMPLETED|gmx|00:30:00|n1|0:0|$T/w|$T/w/o|$T/w/e|04:00:00|01:00:00|4|4G|mdwatch:rate=10,probe=counter" > "$FAKE_DIR/sacct.txt"
 watch
-f=$(ls "$MDWATCH_STATE_DIR"/events/*610_FINISHED.json)
+f=$(ls "$MDWATCH_HOME"/events/*610_FINISHED.json)
 check "probe final keys reach the terminal event" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["frames"])' "$f")" "7"
 
 # lammps tag: terminal event carries the load-imbalance figures of the timing breakdown
@@ -362,7 +365,7 @@ watch
 : > "$FAKE_DIR/squeue.txt"
 echo "700|COMPLETED|md|00:30:00|n1|0:0|$T/w|$T/w/o|$T/w/e|01:00:00|01:00:00|4|4G|mdwatch:lammps" > "$FAKE_DIR/sacct.txt"
 watch
-f=$(ls "$MDWATCH_STATE_DIR"/events/*700_FINISHED.json)
+f=$(ls "$MDWATCH_HOME"/events/*700_FINISHED.json)
 check "FINISHED carries imbalance figures" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["pair_varavg"], e["kspace_varavg"], e["max_over_avg"])' "$f")" "738.9 584 2.39"
 
 # a LAMMPS error on a non-root rank leaves only the MPI_ABORT banner: the FAILED event says so
@@ -373,7 +376,7 @@ watch
 : > "$FAKE_DIR/squeue.txt"
 echo "701|FAILED|md|00:30:00|n1|1:0|$T/w|$T/w/o|$T/w/e|01:00:00|01:00:00|4|4G|mdwatch:lammps" > "$FAKE_DIR/sacct.txt"
 watch
-f=$(ls "$MDWATCH_STATE_DIR"/events/*701_FAILED.json)
+f=$(ls "$MDWATCH_HOME"/events/*701_FAILED.json)
 printf 'ERROR on proc 204: Out of range atoms - cannot compute PPPM (src/KSPACE/pppm.cpp:1936)\n' >> "$T/w/o"
 MDWATCH_JOB_STATE=FAILED MDWATCH_JOB_STDOUT="$T/w/o" "$here/../probes/lammps" final "$T/w" > "$T/p.out"
 check "an all-rank ERROR line in the job output is reported" "$(grep -c '^lammps_error=ERROR on proc 204: Out of range' "$T/p.out")" "1"
@@ -382,19 +385,19 @@ check "FAILED names a lost non-root error and the last thermo" "$(python3 -c 'im
 # finished jobs are forgotten after MDWATCH_KEEP_HOURS
 setup
 echo "1000|RUNNING|k|n1|1:00|1:00:00|$T/w|None||(null)" > "$FAKE_DIR/squeue.txt"
-echo "MDWATCH_KEEP_HOURS=48" > "$MDWATCH_CONFIG"
+conf keep_hours 48
 watch
 : > "$FAKE_DIR/squeue.txt"
 echo "1000|COMPLETED|k|00:01:00|n1|0:0|$T/w|||00:10:00|0:01|1|1G|" > "$FAKE_DIR/sacct.txt"
 watch
 kept=$(jstatus '["known_jobs"]')
-echo "MDWATCH_KEEP_HOURS=0" > "$MDWATCH_CONFIG"
+conf keep_hours 0
 tick 1; watch
 check "known_jobs is pruned" "$kept $(jstatus '["known_jobs"]')" "1 0"
 
 # agent hook: runs are serialized, siblings see related failures, covered jobs are skipped
 setup
-mkdir -p "$MDWATCH_STATE_DIR/events" "$T/w"
+mkdir -p "$MDWATCH_HOME/events" "$T/w"
 cat > "$T/bin/opencode" <<'O'
 #!/usr/bin/env bash
 if ! mkdir "$FAKE_DIR/agent.running" 2>/dev/null; then echo overlap >> "$FAKE_DIR/agent.overlap"; fi
@@ -406,15 +409,15 @@ rmdir "$FAKE_DIR/agent.running"
 O
 chmod +x "$T/bin/opencode"
 for j in 1201 1202 1203; do
-    touch "$MDWATCH_STATE_DIR/events/2026-01-01T000000Z_${j}_FAILED.json"
+    touch "$MDWATCH_HOME/events/2026-01-01T000000Z_${j}_FAILED.json"
 done
 for j in 1201 1202 1203; do
     printf '{"state":"FAILED","jobid":"%s","name":"n","workdir":"%s","tags":""}' "$j" "$T/w" \
         | OPENCODE_BIN="$T/bin/opencode" MDWATCH_AGENT_ENV=/dev/null "$here/../examples/opencode-agent.sh"
 done
-for _ in $(seq 20); do [[ $(grep -l DIAGNOSIS "$MDWATCH_STATE_DIR"/agent_logs/*.log 2>/dev/null | wc -l) -ge 3 ]] && break; sleep 1; done
+for _ in $(seq 20); do [[ $(grep -l DIAGNOSIS "$MDWATCH_HOME"/agent_logs/*.log 2>/dev/null | wc -l) -ge 3 ]] && break; sleep 1; done
 check "agent runs never overlap" "$(cat "$FAKE_DIR/agent.overlap" 2>/dev/null)" ""
-check "one real agent run, two covered" "$(cat "$MDWATCH_STATE_DIR"/agent_logs/*.log | grep -c "covered by")" "2"
+check "one real agent run, two covered" "$(cat "$MDWATCH_HOME"/agent_logs/*.log | grep -c "covered by")" "2"
 
 echo "$pass passed, $fail failed"
 (( fail == 0 ))
