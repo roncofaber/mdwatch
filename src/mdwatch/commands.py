@@ -277,3 +277,42 @@ def cmd_campaign(cfg, args) -> int:
             for j in s["jobs"]:
                 print(f"  {j['jobid']:<10} {j['phase']:<10} {j['last_state']:<18} {j['name']}")
     return 0
+
+
+def cmd_attention(cfg, args) -> int:
+    from . import attention
+
+    usage = "usage: mdwatch attention [--all] [--json] | ack ID... -m WHY [--by NAME]\n"
+    argv = list(args.args)
+    if argv and argv[0] == "ack":
+        rest = argv[1:]
+        opts = {}
+        for flag in ("-m", "--by"):
+            if flag in rest:
+                i = rest.index(flag)
+                if i + 1 >= len(rest):
+                    sys.stderr.write(usage)
+                    return 2
+                opts[flag] = rest[i + 1]
+                del rest[i:i + 2]
+        if not rest or not opts.get("-m"):
+            sys.stderr.write(usage)
+            return 2
+        return attention.ack(cfg, rest, opts.get("--by") or str(cfg.get("user")), opts["-m"])
+    rest, as_json = _split_json(argv)
+    show_all = "--all" in rest
+    if [a for a in rest if a != "--all"]:
+        sys.stderr.write(usage)
+        return 2
+    found = attention.load(cfg, include_closed=show_all)
+    if as_json:
+        print(json.dumps(found))
+        return 0
+    for i in found:
+        flag = "  ESCALATED" if i["escalated"] else ""
+        closed = ""
+        if not i["open"]:
+            c = i["closed_by"]
+            closed = f"  closed by {c['by']}: {c['why']}" if "by" in c else f"  closed by {c['event']}"
+        print(f"{i['id']}  {i['state']}  {i['name']}  since {i['first_ts']}  x{i['count']}{flag}{closed}")
+    return 0

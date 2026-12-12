@@ -43,6 +43,8 @@ SETTINGS: dict[str, tuple[type, object]] = {
     "wait_interval": (int, 20),
     "interval": (int, 60),
     "lease_settle": (int, 2),
+    "attention_timeout": (int, 30),
+    "attention_days": (int, 14),
     "index": (str, ""),
 }
 

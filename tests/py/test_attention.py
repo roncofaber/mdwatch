@@ -1,0 +1,73 @@
+import json
+
+from mdwatch.attention import items
+from mdwatch.fsutil import iso
+
+T0 = 1_800_000_000
+
+
+def ev(jobid, state, t, **kw):
+    return {"id": f"{jobid}:{state}:{t}", "ts": iso(T0 + t), "jobid": jobid, "state": state, **kw}
+
+
+def ack(item, t, by="me", why="ok"):
+    return {"item": item, "ts": iso(T0 + t), "by": by, "why": why}
+
+
+def listed(events, acks=(), now=T0 + 100, timeout=30, days=14, **kw):
+    return items(events, list(acks), now, timeout, days, **kw)
+
+
+def test_slow_open_then_resolved_by_terminal():
+    evs = [ev("1", "STARTED", 0), ev("1", "SLOW", 10)]
+    [i] = listed(evs)
+    assert i["id"] == "1:SLOW" and i["open"] and i["closed_by"] is None
+    [i] = listed(evs + [ev("1", "FINISHED", 20)], include_closed=True)
+    assert not i["open"] and i["closed_by"] == {"event": "FINISHED"}
+
+
+def test_ack_closes_and_repeat_reopens():
+    evs = [ev("1", "SLOW", 10)]
+    [i] = listed(evs, [ack("1:SLOW", 20, "bob", "known")], include_closed=True)
+    assert i["closed_by"] == {"by": "bob", "why": "known", "ts": iso(T0 + 20)}
+    [i] = listed(evs + [ev("1", "SLOW", 30)], [ack("1:SLOW", 20)])
+    assert i["open"] and i["count"] == 2
+
+
+def test_failed_needs_ack_or_success_in_same_workdir():
+    failed = ev("1", "FAILED", 10, workdir="/w")
+    assert listed([failed])[0]["open"]
+    other_dir = ev("2", "FINISHED", 20, workdir="/x")
+    assert listed([failed, other_dir])[0]["open"]
+    [i] = listed([failed, ev("2", "FINISHED", 20, workdir="/w")], include_closed=True)
+    assert i["closed_by"] == {"event": "FINISHED"}
+
+
+def test_escalation_and_order():
+    evs = [ev("2", "FAILED", 0), ev("3", "FAILED", 1900), ev("1", "SLOW", 1950)]
+    got = listed(evs, now=T0 + 2000, timeout=30)
+    assert [(i["id"], i["escalated"]) for i in got] == [
+        ("2:FAILED", True), ("3:FAILED", False), ("1:SLOW", False)]
+
+
+def test_days_window():
+    evs = [ev("1", "FAILED", 0), ev("2", "FAILED", 14 * 86400 - 10)]
+    assert [i["id"] for i in listed(evs, now=T0 + 15 * 86400)] == ["2:FAILED"]
+
+
+def test_host_down_resolved_by_back():
+    down = {"id": "a", "ts": iso(T0), "host_name": "h", "state": "HOST_DOWN"}
+    back = {"id": "b", "ts": iso(T0 + 5), "host_name": "h", "state": "HOST_BACK"}
+    [i] = listed([], host_events=[down])
+    assert i["id"] == "host:h:HOST_DOWN" and i["open"]
+    [i] = listed([], host_events=[down, back], include_closed=True)
+    assert i["closed_by"] == {"event": "HOST_BACK"}
+
+
+def test_ack_cli(run, home, journal):
+    r = run("attention", "ack", "999:FAILED", "-m", "x")
+    assert r.returncode == 2 and not (home / "journal").exists()
+    journal.append("job_event", {"jobid": "7", "state": "FAILED", "name": "n"})
+    assert len(json.loads(run("attention", "--json").stdout)) == 1
+    assert run("attention", "ack", "7:FAILED", "-m", "checked").returncode == 0
+    assert json.loads(run("attention", "--json").stdout) == []

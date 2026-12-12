@@ -1,0 +1,135 @@
+import sys
+from datetime import datetime
+
+from . import fsutil
+from .index import open_index
+from .jobs import TERMINAL, summarize
+from .journal import Journal
+
+PROBLEMS = frozenset({
+    "FAILED", "TIMEOUT", "OUT_OF_MEMORY", "NODE_FAIL", "SLOW", "STALLED", "PENDING_TOO_LONG",
+    "DEPENDENCY_NEVER_SATISFIED", "BOOT_FAIL", "DEADLINE", "SHORT_OF_TARGET", "HOST_DOWN",
+})
+_ENDS_ON_TERMINAL = frozenset({
+    "SLOW", "STALLED", "SHORT_OF_TARGET", "PENDING_TOO_LONG", "DEPENDENCY_NEVER_SATISFIED",
+})
+_ENDS_ON_STARTED = frozenset({"PENDING_TOO_LONG", "DEPENDENCY_NEVER_SATISFIED"})
+
+
+def _epoch(ts: str) -> float:
+    try:
+        return datetime.fromisoformat(ts).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _closing_ack(acks: list[dict], item_id: str, last_ts: str) -> dict | None:
+    found = [a for a in acks if a.get("item") == item_id and str(a.get("ts", "")) >= last_ts]
+    if not found:
+        return None
+    a = max(found, key=lambda a: str(a.get("ts", "")))
+    return {"by": a.get("by", ""), "why": a.get("why", ""), "ts": a.get("ts", "")}
+
+
+def _resolution(state: str, after: list[dict]) -> dict | None:
+    for e in after:
+        s = str(e.get("state", ""))
+        if state in _ENDS_ON_TERMINAL and s in TERMINAL:
+            return {"event": s}
+        if state in _ENDS_ON_STARTED and s == "STARTED":
+            return {"event": s}
+    return None
+
+
+def items(events: list[dict], acks: list[dict], now: int, timeout_min: int, days: int,
+          include_closed: bool = False, host_events=()) -> list[dict]:
+    events = sorted(events, key=lambda e: str(e["ts"]))
+    acks = sorted(acks, key=lambda a: str(a.get("ts", "")))
+    all_jobs = summarize(events)
+    finished_in_workdir: dict[str, list[str]] = {}
+    for job in all_jobs.values():
+        if job.workdir:
+            for e in job.events:
+                if e.get("state") == "FINISHED":
+                    finished_in_workdir.setdefault(job.workdir, []).append(str(e["ts"]))
+
+    groups: dict[str, list[dict]] = {}
+    for e in events:
+        if e.get("jobid") is not None and e.get("state") in PROBLEMS:
+            groups.setdefault(f"{e['jobid']}:{e['state']}", []).append(e)
+
+    out = []
+    for item_id, evs in groups.items():
+        jobid, state = str(evs[0]["jobid"]), str(evs[0]["state"])
+        job = all_jobs[jobid]
+        last_ts = str(evs[-1]["ts"])
+        closed_by = _closing_ack(acks, item_id, last_ts)
+        if closed_by is None:
+            closed_by = _resolution(state, job.events[job.events.index(evs[-1]) + 1:])
+        if closed_by is None and state in TERMINAL and any(
+                t > last_ts for t in finished_in_workdir.get(job.workdir, [])):
+            closed_by = {"event": "FINISHED"}
+        out.append(_item(item_id, jobid, state, evs, job.name, job.workdir, closed_by, acks,
+                         now, timeout_min))
+
+    hosts: dict[str, list[dict]] = {}
+    for h in sorted(host_events, key=lambda e: str(e["ts"])):
+        hosts.setdefault(str(h["host_name"]), []).append(h)
+    for name, hevs in hosts.items():
+        downs = [e for e in hevs if e.get("state") == "HOST_DOWN"]
+        if not downs:
+            continue
+        item_id = f"host:{name}:HOST_DOWN"
+        last_ts = str(downs[-1]["ts"])
+        closed_by = _closing_ack(acks, item_id, last_ts)
+        if closed_by is None and any(
+                e.get("state") == "HOST_BACK" and str(e["ts"]) >= last_ts for e in hevs):
+            closed_by = {"event": "HOST_BACK"}
+        out.append(_item(item_id, None, "HOST_DOWN", downs, name, "", closed_by, acks,
+                         now, timeout_min))
+
+    horizon = now - days * 86400
+    out = [i for i in out if _epoch(i["last_ts"]) >= horizon]
+    if not include_closed:
+        out = [i for i in out if i["open"]]
+    out.sort(key=lambda i: (not i["open"], not i["escalated"], i["first_ts"]))
+    return out
+
+
+def _item(item_id, jobid, state, evs, name, workdir, closed_by, acks, now, timeout_min) -> dict:
+    last_ts = str(evs[-1]["ts"])
+    prior = [str(a.get("ts", "")) for a in acks
+             if a.get("item") == item_id and str(a.get("ts", "")) < last_ts]
+    since = min((str(e["ts"]) for e in evs if not prior or str(e["ts"]) > max(prior)),
+                default=last_ts)
+    is_open = closed_by is None
+    return {
+        "id": item_id, "jobid": jobid, "state": state,
+        "first_ts": str(evs[0]["ts"]), "last_ts": last_ts, "count": len(evs),
+        "name": name, "workdir": workdir, "open": is_open,
+        "escalated": is_open and now - _epoch(since) > timeout_min * 60,
+        "closed_by": closed_by,
+    }
+
+
+def load(cfg, now: int | None = None, include_closed: bool = False, days: int | None = None):
+    index = open_index(cfg)
+    return items(
+        index.records("job_event"), index.records("ack"),
+        fsutil.now() if now is None else now,
+        int(cfg.get("attention_timeout")),
+        int(cfg.get("attention_days")) if days is None else days,
+        include_closed, index.records("host_event"),
+    )
+
+
+def ack(cfg, ids: list[str], by: str, why: str) -> int:
+    known = {i["id"] for i in load(cfg, include_closed=True, days=10**6)}
+    unknown = [i for i in ids if i not in known]
+    if unknown:
+        sys.stderr.write(f"mdwatch attention: no such item: {' '.join(unknown)}\n")
+        return 2
+    journal = Journal(cfg.home, str(cfg.get("hostname")))
+    for item_id in dict.fromkeys(ids):
+        journal.append("ack", {"item": item_id, "by": by, "why": why})
+    return 0

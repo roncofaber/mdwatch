@@ -26,6 +26,10 @@ Usage:
                                       one of the DIRs, or whose comment has campaign=NAME
   mdwatch campaign list|show NAME [--json]   campaigns with job counts per phase
   mdwatch campaign remove NAME
+  mdwatch attention [--all] [--json]  open problems (failed, stalled, slow, ... jobs and down hosts);
+                                      escalated after MDWATCH_ATTENTION_TIMEOUT minutes, items whose last
+                                      event is older than MDWATCH_ATTENTION_DAYS days are not listed
+  mdwatch attention ack ID... -m WHY [--by NAME]   close items (ID is JOBID:STATE or host:HOST:HOST_DOWN)
   mdwatch status [--json]             configuration and scheduler state; --json prints one JSON object
   mdwatch cancel JOBID... -m WHY      record why, then scancel: the CANCELLED event carries the reason and
                                       wait reports CANCELLED_EXPECTED, which does not count as a failure
@@ -102,6 +106,12 @@ def cmd_campaign(cfg, args: argparse.Namespace) -> int:
     return run(cfg, args)
 
 
+def cmd_attention(cfg, args: argparse.Namespace) -> int:
+    from mdwatch.commands import cmd_attention as run
+
+    return run(cfg, args)
+
+
 def cmd_status(cfg, args: argparse.Namespace) -> int:
     from mdwatch.commands import cmd_status as run
 
@@ -134,6 +144,7 @@ COMMANDS = {
     "show": cmd_show,
     "status": cmd_status,
     "campaign": cmd_campaign,
+    "attention": cmd_attention,
     "watch": cmd_watch,
     "wait": cmd_wait,
     "cancel": cmd_cancel,
