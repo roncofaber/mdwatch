@@ -6,7 +6,7 @@ from mdwatch.emit import Emitter
 from mdwatch.journal import journal_files, read_from
 
 
-def test_event_file_matches_bash_format(cfg, journal):
+def test_event_file_format(cfg, journal):
     p = Emitter(cfg, journal, 1).emit("7", 'a "b"', "STARTED", 1, {"node": "n1", "empty": ""})
     assert json.loads(p.read_text()) == {"timestamp": ANY, "cluster": "local", "user": "tester", "jobid": "7",
                                          "name": 'a "b"', "state": "STARTED", "node": "n1"}
@@ -39,6 +39,19 @@ def test_hook_state_filter_and_env(cfg, journal, tmp_path):
     assert lines[0] == str(p)
     assert json.loads("\n".join(lines[1:]))["state"] == "STARTED"
     assert not (tmp_path / "out.a").exists()
+
+
+def test_hook_sees_hook_env(cfg, journal, tmp_path):
+    import dataclasses
+
+    cfg = dataclasses.replace(cfg, hook_env={"OPENCODE_BIN": "/x/oc", "MDWATCH_HOME": "ignored"})
+    cfg.hooks_dir.mkdir(parents=True)
+    hook = cfg.hooks_dir / "h"
+    hook.write_text(f'#!/bin/sh\necho "$OPENCODE_BIN $MDWATCH_HOME" > {tmp_path}/out\n')
+    hook.chmod(0o755)
+    Emitter(cfg, journal, 1).emit("7", "j", "STARTED", 1, {})
+    assert _wait(tmp_path / "out")
+    assert (tmp_path / "out").read_text() == f"/x/oc {cfg.home}\n"
 
 
 def _hook(cfg, name, out):

@@ -11,7 +11,7 @@ from mdwatch.journal import Journal
 
 @pytest.fixture
 def cfg(tmp_path, home):
-    return Config(home, tmp_path / "hooks", [], tmp_path / "idx" / "index.sqlite", {}, {})
+    return Config(home, tmp_path / "hooks", [], tmp_path / "idx" / "index.sqlite", {}, {}, {})
 
 
 @pytest.fixture(autouse=True)
@@ -107,7 +107,7 @@ def test_schema_change_rebuilds(home, cfg):
 def test_unusable_dir_falls_back_to_memory(home, cfg, tmp_path, capsys):
     blocker = tmp_path / "blocker"
     blocker.write_text("")
-    bad = Config(home, cfg.hooks_dir, [], blocker / "sub" / "index.sqlite", {}, {})
+    bad = Config(home, cfg.hooks_dir, [], blocker / "sub" / "index.sqlite", {}, {}, {})
     ev(Journal(home, "a"), "1", "STARTED")
     assert len(open_index(bad).events()) == 1
     open_index(bad)
@@ -163,7 +163,7 @@ def test_open_dir_and_symlink_dir_fall_back(home, cfg, tmp_path, capsys):
     assert not cfg.index_path.exists()
     real = tmp_path / "real"
     real.mkdir(mode=0o700)
-    link = Config(home, cfg.hooks_dir, [], tmp_path / "link" / "index.sqlite", {}, {})
+    link = Config(home, cfg.hooks_dir, [], tmp_path / "link" / "index.sqlite", {}, {}, {})
     (tmp_path / "link").symlink_to(real)
     index_mod._warned = False
     assert len(open_index(link).events()) == 1

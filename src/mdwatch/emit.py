@@ -53,9 +53,9 @@ class Emitter:
             return
         env = {
             **os.environ,
+            **self.cfg.hook_env,
             "MDWATCH_EVENT_FILE": str(event_file),
             "MDWATCH_HOME": str(self.cfg.home),
-            "MDWATCH_STATE_DIR": str(self.cfg.home),
         }
         for hook in sorted(hooks_dir.iterdir()):
             if not (hook.is_file() and os.access(hook, os.X_OK)):

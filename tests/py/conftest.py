@@ -33,8 +33,6 @@ def cfg(tmp_path, monkeypatch):
     monkeypatch.setenv("MDWATCH_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("MDWATCH_USER", "tester")
     monkeypatch.setenv("HOME", str(tmp_path / "userhome"))
-    monkeypatch.delenv("MDWATCH_CONFIG", raising=False)
-    monkeypatch.delenv("MDWATCH_HOOKS_DIR", raising=False)
     return load_config()
 
 
