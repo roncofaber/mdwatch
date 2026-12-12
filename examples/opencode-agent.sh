@@ -4,7 +4,7 @@
 #
 # The agent investigates the failure autonomously (no human message needed).
 # Runs detached so the 30 s hook timeout does not apply; logs to
-# ~/.local/state/mdwatch/agent_logs/. The event JSON heads the log, and a
+# ~/.mdwatch/agent_logs/. The event JSON heads the log, and a
 # fallback DIAGNOSIS line is appended if the turn ends without printing one.
 # The DIAGNOSIS line is pushed to ntfy when MDWATCH_NTFY_TOPIC is set.
 #
@@ -41,7 +41,7 @@ workdir=$(field workdir)
 stdout=$(field stdout)
 stderr=$(field stderr)
 
-state_dir="${MDWATCH_STATE_DIR:-$HOME/.local/state/mdwatch}"
+state_dir="${MDWATCH_STATE_DIR:-${MDWATCH_HOME:-$HOME/.mdwatch}}"
 marker_dir="$state_dir/agent_handled"
 log_dir="$state_dir/agent_logs"
 mkdir -p "$marker_dir" "$log_dir"
