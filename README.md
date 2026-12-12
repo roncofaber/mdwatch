@@ -12,7 +12,7 @@ mdwatch/bin/mdwatch install
 mdwatch status
 ```
 
-mdwatch needs Python 3.12 or newer; the shim picks `$MDWATCH_PYTHON`, the checkout's `.venv`, then `python3.12`, `python3.13` and `python3`, and exits 2 if the one it finds is older. `install` creates the home directory, links `~/.local/bin/mdwatch`, and schedules `mdwatch watch` every minute: a cron entry, or a systemd user timer where crontab is not allowed. For the timer to keep running after you log out, the cluster must allow `loginctl enable-linger $USER`. `mdwatch remove` unschedules it and keeps your events.
+mdwatch needs Python 3.12 or newer; the shim picks `$MDWATCH_PYTHON`, the checkout's `.venv`, then `python3.12`, `python3.13` and `python3`, and exits 2 if the one it finds is older. `install` creates the home directory with `config.toml`, `hooks.d/00-log-to-file.sh`, `events/` and `probes/`, links `~/.local/bin/mdwatch`, and schedules `mdwatch watch` every minute: a cron entry, or a systemd user timer where crontab is not allowed. For the timer to keep running after you log out, the cluster must allow `loginctl enable-linger $USER`. `mdwatch remove` unschedules it and keeps your events.
 
 ## Layout
 
@@ -30,7 +30,12 @@ The journal is the source of truth. A per-node SQLite index of it, kept under `/
 
 ## Upgrading from 0.x
 
-Version 0.15.0 is the last bash release (branch `v0`). Install 1.0 beside it, then run `mdwatch migrate`: it copies your 0.x state, hooks and config into `~/.mdwatch`, moves the timer to 1.0 and keeps the 0.x state. Every bash command, including old timers and running waits on other login nodes, then forwards to the 1.0 install named in `$MDWATCH_STATE_DIR/migrated`. `mdwatch migrate --back` returns the timer to 0.x. `migrate --from DIR` names a 0.x state directory other than the default and `--force` repeats a migration.
+Version 0.15.0 is the last bash release (branch `v0`). To move an account from 0.x to 1.0:
+
+1. Clone 1.0 beside 0.x, for example into `<share>/mdwatch1`.
+2. Do not run `install` on a migrating account: it would point the link and the timer at 1.0 with empty state, and 1.0 would announce every known job again.
+3. Run `<share>/mdwatch1/bin/mdwatch migrate`. It copies the events, job state, hooks, probes and settings of `~/.local/state/mdwatch` and `~/.config/mdwatch` into `~/.mdwatch`, points the timer at 1.0 and writes the marker `~/.local/state/mdwatch/migrated`. The 0.x `mdwatch` on your PATH and any running 0.x `wait` then forward to 1.0. `~/.local/bin/mdwatch` is not changed. `--from DIR` names a 0.x state directory other than `~/.local/state/mdwatch`, and `--force` repeats a migration.
+4. `mdwatch migrate --back` removes the marker and points the timer at the 0.x script again. All state is kept; events written since the migration stay in `~/.mdwatch` and 0.x does not see them.
 
 ## Commands
 
@@ -40,7 +45,7 @@ Version 0.15.0 is the last bash release (branch `v0`). Install 1.0 beside it, th
 | `mdwatch show JOBID [LINES]` | the job's latest event, workdir, and the tail of its stdout/stderr |
 | `mdwatch wait JOBID... [--dir DIR]... [--timeout S] [--any\|--fail-fast] [--on EVENT,...]` | block until the jobs end; exit 0 if all finished, 1 otherwise, 124 on timeout. `--any` returns when the first job ends, `--fail-fast` when one ends other than FINISHED; the jobs still running are listed on stderr. `--dir DIR` adds your queued jobs whose workdir is DIR or below it, including jobs submitted while waiting. `--on SLOW,STALLED,PENDING_TOO_LONG` returns 3 when a watched job raises one of these events after the wait started. A wait hands its unreported jobs to a newer installed version: it runs `"$MDWATCH_SELF" version` (default: the script itself) after each sleep and re-execs when the version differs |
 | `mdwatch cancel JOBID... -m WHY` | record why, then `scancel`: the `CANCELLED` event carries `cancel_reason`, and `wait` reports `CANCELLED_EXPECTED`, which `--fail-fast` and the exit code do not count as a failure |
-| `mdwatch status [--json]` | configuration and scheduler state; `--json` prints one object with `version`, `user`, `clusters`, `home`, `hooks_active`, `scheduler`, `lease`, `hosts` (`host`, `age_min`), `warnings` (last 5) and `known_jobs` |
+| `mdwatch status [--json]` | configuration and scheduler state; `--json` prints one object with `version`, `user`, `clusters`, `home`, `hooks_active`, `scheduler`, `lease`, `index`, `settings` (each setting's `value` and `source`), `hosts` (`host`, `age_min`), `warnings` (last 5) and `known_jobs` |
 | `mdwatch watch` | one poll pass (the scheduler runs this) |
 | `mdwatch install` / `remove` | schedule or unschedule the watcher |
 | `mdwatch daemon` | foreground poll loop, a last-resort scheduler |
@@ -148,7 +153,7 @@ ntfy_topic = "my-unguessable-topic"
 walltime_warn = 90
 ```
 
-`~/.config/mdwatch/config.env` (or the file named by `MDWATCH_CONFIG`) is still read when there is no `config.toml`, and environment variables `MDWATCH_*` override both. The settings below use their `config.env` names:
+`~/.config/mdwatch/config.env` is still read when there is no `config.toml`. When `MDWATCH_CONFIG` names a file, that file is always read and overrides `config.toml`. Environment variables `MDWATCH_*` override both. The settings below use their `config.env` names:
 
 ```bash
 MDWATCH_CLUSTERS=           # squeue/sacct -M value; empty = local cluster
@@ -171,6 +176,12 @@ MDWATCH_STALL_MINUTES=0     # default stall window; 0 = only jobs tagged stall=N
 MDWATCH_KEEP_HOURS=48       # forget finished jobs after this long
 MDWATCH_EVENT_DAYS=60       # delete older event files
 MDWATCH_HOST_STALE=15       # HOST_DOWN after this many minutes without a pass from a host; 0 = off
+MDWATCH_HOOK_TIMEOUT=30     # seconds a hook may run
+MDWATCH_WAIT_INTERVAL=20    # seconds between checks in mdwatch wait
+MDWATCH_INTERVAL=60         # seconds between polls of mdwatch daemon; the collector lease lasts three times this
+MDWATCH_LEASE_SETTLE=2      # seconds a new collector waits to confirm it won the lease
+MDWATCH_STALL_DEPTH=4       # directory depth searched for activity (stall=) and passed to probes as MDWATCH_SCAN_DEPTH
+MDWATCH_INDEX=              # path of the per-node SQLite index; empty = /tmp/mdwatch-UID/index-HASH.sqlite
 ```
 
 Notifications from one poll are batched into a single push.
