@@ -14,7 +14,7 @@ def run(tmp_path):
         env["MDWATCH_HOME"] = str(tmp_path / "home")
         env["HOME"] = str(tmp_path / "userhome")
         return subprocess.run(
-            [str(ROOT / "bin" / "mdwatch-py"), *args],
+            [str(ROOT / "bin" / "mdwatch"), *args],
             check=False, env=env, capture_output=True, text=True,
         )
 

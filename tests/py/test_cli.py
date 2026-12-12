@@ -8,7 +8,7 @@ SRC = Path(__file__).resolve().parents[2] / "src"
 
 
 def test_version(run):
-    assert run("version").stdout == "mdwatch 1.0.0.dev0\n"
+    assert run("version").stdout == "mdwatch 1.0.0\n"
 
 
 def test_old_python_is_refused():
