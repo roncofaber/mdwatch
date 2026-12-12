@@ -131,9 +131,13 @@ def check_rate(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
 
     if want_slow:
         exp = float(expected)
-        if rate < exp * (100 - int(cfg.get("rate_drop"))) / 100:
-            severe = rate < exp * int(cfg.get("rate_severe")) / 100
-            repeat = js.slow_at is not None
+        slow = rate < exp * (100 - int(cfg.get("rate_drop"))) / 100
+        severe = rate < exp * int(cfg.get("rate_severe")) / 100
+        repeat = js.slow_at is not None
+        last = ctx.holds.get(f"{jobid}:SLOW")
+        if slow and repeat and last is not None and last.get("severe", "0") == str(int(severe)):
+            js.slow_at = now
+        elif slow:
             ntags = tags + ["notify=urgent"] if severe else tags
             suspects, checked = _suspects(str(cfg.get("slow_check")), jobid, int(cfg.get("check_timeout")))
             if not repeat:

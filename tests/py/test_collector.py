@@ -211,3 +211,20 @@ def test_probe_timeout_drops_a_cut_last_line(cfg, tmp_path, monkeypatch):
     monkeypatch.setenv("MDWATCH_PROBES_DIR", str(probes))
     monkeypatch.setenv("MDWATCH_PROBE_TIMEOUT", "1")
     assert run_probe(load_config(), "cut", "progress", [], {}) == [("log", "/x"), ("step", "100")]
+
+
+def test_held_ack_silences_unchanged_pending_repeats(home, fake_slurm, cfg, monkeypatch, tmp_path):
+    from mdwatch import attention
+
+    check = tmp_path / "where"
+    check.write_text("#!/bin/sh\necho 'no partition fits'\n")
+    check.chmod(0o755)
+    monkeypatch.setenv("MDWATCH_PEND_CHECK", str(check))
+    (fake_slurm / "squeue.txt").write_text(PENDING)
+    t0 = 1800000000
+    _pend_polls(monkeypatch, cfg, [t0, t0 + 120])
+    assert attention.ack(load_config(), ["301:PENDING_TOO_LONG"], "me", "nothing to do", "resolved") == 0
+    assert len(_pend_polls(monkeypatch, cfg, [t0 + 120 + 3 * 3600])) == 1
+    check.write_text("#!/bin/sh\necho 'fits on etna1'\n")
+    evs = _pend_polls(monkeypatch, cfg, [t0 + 120 + 6 * 3600])
+    assert [e["pend_check"] for e in evs] == ["no partition fits", "fits on etna1"]

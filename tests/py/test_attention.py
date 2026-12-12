@@ -107,3 +107,25 @@ def test_collector_silent_in_attention_cli_and_not_ackable(run, home):
     assert "COLLECTOR_SILENT" in run("attention").stdout
     r = run("attention", "ack", "collector", "-m", "x")
     assert r.returncode == 2 and "cannot be acknowledged" in r.stderr
+
+
+class _Idx:
+    def __init__(self, events, acks):
+        self.events, self.acks = events, acks
+
+    def records(self, kind, since=None, jobid=None):
+        if kind == "ack":
+            return self.acks
+        return [e for e in self.events if jobid is None or e["jobid"] == jobid]
+
+
+def test_until_ack_holds_until_resolved_or_expiry():
+    from mdwatch.attention import held
+
+    pend = ev("1", "PENDING_TOO_LONG", 10, pend_check="none")
+    resolved = {**ack("1:PENDING_TOO_LONG", 20), "upto": pend["id"], "until": "resolved"}
+    assert held(_Idx([pend], [resolved]), T0 + 10**6) == {"1:PENDING_TOO_LONG": pend}
+    assert held(_Idx([pend, ev("1", "STARTED", 30)], [resolved]), T0 + 40) == {}
+    snooze = {**resolved, "until": T0 + 100}
+    assert list(held(_Idx([pend], [snooze]), T0 + 99)) == ["1:PENDING_TOO_LONG"]
+    assert held(_Idx([pend], [snooze]), T0 + 100) == {}

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import fsutil, lease
+from . import attention, fsutil, lease
 from .checks import (
     Ctx,
     LeaseLost,
@@ -413,7 +413,7 @@ def run_pass(cfg: Config) -> int:
         index = open_index(cfg)
         st = load_state(cfg.home, index, int(cfg.get("keep_hours")))
         emit = Emitter(cfg, Journal(cfg.home, host), held.epoch)
-        ctx = Ctx(cfg, st, emit, now, held)
+        ctx = Ctx(cfg, st, emit, now, held, holds=attention.held(index, now))
         lost: LeaseLost | None = None
         try:
             _check_hosts(cfg, st, emit, now)
