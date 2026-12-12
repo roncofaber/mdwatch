@@ -32,6 +32,12 @@ def atomic_write(path: Path, data: str, mode: int = 0o644) -> None:
         raise
 
 
+def _text(data: str | bytes | None) -> str:
+    if isinstance(data, bytes):
+        return data.decode(errors="replace")
+    return data or ""
+
+
 def run_bounded(argv: list[str], timeout: float, input: str | None = None,
                 env: dict[str, str] | None = None) -> tuple[int | None, str, str]:
     """Run argv in its own process group; on timeout kill the whole group and return (None, out, err)."""
@@ -43,6 +49,13 @@ def run_bounded(argv: list[str], timeout: float, input: str | None = None,
         out, err = proc.communicate(input, timeout=timeout)
     except subprocess.TimeoutExpired:
         os.killpg(proc.pid, signal.SIGKILL)
-        out, err = proc.communicate()
-        return None, out or "", err or ""
+        try:
+            out, err = proc.communicate(timeout=min(timeout, 2))
+        except subprocess.TimeoutExpired as e:
+            out, err = e.stdout, e.stderr
+            for pipe in (proc.stdout, proc.stderr):
+                if pipe is not None:
+                    pipe.close()
+            proc.wait()
+        return None, _text(out), _text(err)
     return proc.returncode, out, err

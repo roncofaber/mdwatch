@@ -26,3 +26,15 @@ def test_hung_slow_check_returns_on_time(tmp_path):
     t = time.monotonic()
     assert run_check(hanging(tmp_path), "1", timeout=1) is None
     assert time.monotonic() - t < 3
+
+
+def test_escaped_descendant_holding_the_pipe_does_not_stall(tmp_path):
+    p = tmp_path / "escape.sh"
+    p.write_text("#!/bin/sh\nsetsid sleep 100 &\necho hi\nsleep 100\n")
+    os.chmod(p, 0o755)
+    t = time.monotonic()
+    assert run_check(str(p), "1", timeout=1) is None
+    assert time.monotonic() - t < 3.5
+    t = time.monotonic()
+    assert fsutil.run_bounded([str(p)], 1) == (None, "hi\n", "")
+    assert time.monotonic() - t < 3.5
