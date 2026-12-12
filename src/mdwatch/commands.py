@@ -5,8 +5,7 @@ import stat
 import sys
 from urllib.parse import urlsplit
 
-from . import __version__, fsutil, lease, slurm
-from .collector import beat_time
+from . import __version__, fsutil, overview, slurm
 from .config import SETTINGS
 from .index import open_index
 from .journal import Journal
@@ -127,14 +126,6 @@ def cmd_show(cfg, args) -> int:
     return 0
 
 
-def _hosts(cfg, now: int) -> list[dict]:
-    out = []
-    for path in sorted((cfg.home / "hosts").glob("*")):
-        if path.is_file() and not path.name.endswith(".alerted") and not path.name.startswith("."):
-            out.append({"host": path.name, "age_min": (now - beat_time(path)) // 60})
-    return out
-
-
 def _known_jobs(cfg) -> int:
     try:
         return len(json.loads((cfg.home / "collector" / "state.json").read_text())["jobs"])
@@ -180,9 +171,8 @@ def _shown(key: str, value):
 
 def cmd_status(cfg, args) -> int:
     now = fsutil.now()
-    cur = lease.read_lease(cfg.home)
-    held = None if cur is None else {"host": cur.host, "epoch": cur.epoch, "expires_in": cur.expires - now}
-    hosts, warnings = _hosts(cfg, now), _warnings(cfg)
+    beat = overview.health(cfg, now)
+    held, hosts, warnings = beat["lease"], beat["hosts"], _warnings(cfg)
     index, scheduler, hooks = _index_where(cfg), active(), _hooks_active(cfg)
     clusters = str(cfg.get("clusters")) or "local"
     if "--json" in args.args:

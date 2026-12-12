@@ -33,6 +33,8 @@ Usage:
   mdwatch nodes [--json]              nodes on the exclusion list (MDWATCH_EXCLUDED_CMD, TSV lines
                                       NODE LAYER PARTITION RECHECK STATUS REASON) and suspect nodes named
                                       in SLOW or NODE_FAIL events of the last MDWATCH_SLOW_MEMORY days
+  mdwatch top [--once] [--json]       one screen: collector health, open attention items, campaigns with
+                                      job counts, excluded and suspect nodes (--once is the default)
   mdwatch status [--json]             configuration and scheduler state; --json prints one JSON object
   mdwatch cancel JOBID... -m WHY      record why, then scancel: the CANCELLED event carries the reason and
                                       wait reports CANCELLED_EXPECTED, which does not count as a failure
@@ -121,6 +123,12 @@ def cmd_nodes(cfg, args: argparse.Namespace) -> int:
     return run(cfg, args)
 
 
+def cmd_top(cfg, args: argparse.Namespace) -> int:
+    from mdwatch.overview import cmd_top as run
+
+    return run(cfg, args)
+
+
 def cmd_status(cfg, args: argparse.Namespace) -> int:
     from mdwatch.commands import cmd_status as run
 
@@ -155,6 +163,7 @@ COMMANDS = {
     "campaign": cmd_campaign,
     "attention": cmd_attention,
     "nodes": cmd_nodes,
+    "top": cmd_top,
     "watch": cmd_watch,
     "wait": cmd_wait,
     "cancel": cmd_cancel,
