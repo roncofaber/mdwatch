@@ -27,7 +27,7 @@ def test_member_by_dir_and_tag():
     other = campaigns.Campaign("Y", ["/s/other"], "")
 
     def job(workdir=None, tags=()):
-        e = ev("1", "STARTED", tags=list(tags))
+        e = ev("1", "STARTED", tags=" ".join(tags))
         if workdir is not None:
             e["workdir"] = workdir
         return jobs.summarize([e])["1"]
@@ -67,7 +67,7 @@ def test_campaign_cli_json(run, tmp_path):
 
 def test_summary_rate():
     events = [
-        ev("1", "STARTED", workdir="/s/c", tags=["rate=100"]),
+        ev("1", "STARTED", workdir="/s/c", tags="stall=90 rate=100"),
         ev("1", "SLOW", rate=6.4),
     ]
     c = campaigns.Campaign("c", ["/s/c"], "")

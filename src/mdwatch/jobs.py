@@ -20,10 +20,10 @@ class Job:
 
 def parse_tags(tags: object) -> dict[str, str]:
     out: dict[str, str] = {}
-    if isinstance(tags, list):
-        for t in tags:
-            key, _, value = str(t).partition("=")
-            out[key] = value
+    items = tags.split() if isinstance(tags, str) else tags if isinstance(tags, list) else []
+    for t in items:
+        key, _, value = str(t).partition("=")
+        out[key] = value
     return out
 
 

@@ -5,7 +5,7 @@ import sys
 from . import fsutil
 from .attention import epoch
 from .index import open_index
-from .jobs import TERMINAL
+from .jobs import TERMINAL, parse_tags
 from .journal import Journal
 
 _FIELDS = ("node", "layer", "partition", "recheck", "status", "reason")
@@ -48,9 +48,7 @@ def _names(e: dict) -> list[str]:
 
 
 def _rated(e: dict) -> bool:
-    tags = e.get("tags")
-    tags = tags.split() if isinstance(tags, str) else [str(t) for t in tags or []]
-    return any(t.startswith("rate=") for t in tags)
+    return "rate" in parse_tags(e.get("tags"))
 
 
 def _healthy_job(node: str, after: int, events: list[dict], by_job: dict[str, list[tuple[int, dict]]],
