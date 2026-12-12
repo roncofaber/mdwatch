@@ -53,6 +53,8 @@ class Emitter:
             return
         env = {
             **os.environ,
+            "MDWATCH_NTFY_TOPIC": str(self.cfg.get("ntfy_topic")),
+            "MDWATCH_NTFY_URL": str(self.cfg.get("ntfy_url")),
             **self.cfg.hook_env,
             "MDWATCH_EVENT_FILE": str(event_file),
             "MDWATCH_HOME": str(self.cfg.home),

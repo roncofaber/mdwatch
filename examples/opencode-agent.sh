@@ -23,7 +23,7 @@
 # Settings, from the hook environment (put them in the [hook_env] table of config.toml):
 #   MDWATCH_AGENT_MODEL   opencode provider/model; default: opencode's configured model
 #   OPENCODE_BIN          opencode executable; default ~/.opencode/bin/opencode, then PATH
-#   MDWATCH_NTFY_TOPIC    topic for the diagnosis push; MDWATCH_NTFY_URL its server
+#   MDWATCH_NTFY_TOPIC, MDWATCH_NTFY_URL: exported by mdwatch from ntfy_topic and ntfy_url
 #   MDWATCH_AGENT_ENV     file sourced for API keys (default ~/.secrets.env);
 #                         systemd timers and cron do not load shell profiles
 

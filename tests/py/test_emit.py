@@ -44,14 +44,15 @@ def test_hook_state_filter_and_env(cfg, journal, tmp_path):
 def test_hook_sees_hook_env(cfg, journal, tmp_path):
     import dataclasses
 
-    cfg = dataclasses.replace(cfg, hook_env={"OPENCODE_BIN": "/x/oc", "MDWATCH_HOME": "ignored"})
+    cfg = dataclasses.replace(cfg, hook_env={"OPENCODE_BIN": "/x/oc", "MDWATCH_HOME": "ignored", "MDWATCH_NTFY_URL": "u2"})
+    cfg.values["ntfy_topic"] = "t1"
     cfg.hooks_dir.mkdir(parents=True)
     hook = cfg.hooks_dir / "h"
-    hook.write_text(f'#!/bin/sh\necho "$OPENCODE_BIN $MDWATCH_HOME" > {tmp_path}/out\n')
+    hook.write_text(f'#!/bin/sh\necho "$OPENCODE_BIN $MDWATCH_HOME $MDWATCH_NTFY_TOPIC $MDWATCH_NTFY_URL" > {tmp_path}/out\n')
     hook.chmod(0o755)
     Emitter(cfg, journal, 1).emit("7", "j", "STARTED", 1, {})
     assert _wait(tmp_path / "out")
-    assert (tmp_path / "out").read_text() == f"/x/oc {cfg.home}\n"
+    assert (tmp_path / "out").read_text() == f"/x/oc {cfg.home} t1 u2\n"
 
 
 def _hook(cfg, name, out):

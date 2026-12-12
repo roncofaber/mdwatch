@@ -82,7 +82,7 @@ Build: integrate into mdwatch, reuse the generic parts of theseus-lab's console 
 
 - Every file is written to a temporary name in the same directory and renamed into place (atomic on NFS). Nothing is edited in place except by its single owner.
 - `MDWATCH_HOME` overrides the location (tests, other sites).
-- One-time migration from `~/.local/state/mdwatch` and `~/.config/mdwatch`; the old paths stay readable for one release.
+- One-time migration from `~/.local/state/mdwatch` and `~/.config/mdwatch`; the old paths stay readable for one release. (Done in 0.16; migration and the old paths were removed in 0.18.)
 
 ### Journal
 
@@ -166,7 +166,7 @@ For a slow job, compares (a) staying: time to the next restart at the current ra
 
 Each phase ships, is tested and deployed before the next.
 
-1. Foundation: `~/.mdwatch` layout, journal, migration, Python package skeleton, collector lease, index; port `watch`, `events`, `show`, `wait`, `cancel`, `status` behind the existing tests.
+1. Foundation: `~/.mdwatch` layout, journal, migration, Python package skeleton, collector lease, index; port `watch`, `events`, `show`, `wait`, `cancel`, `status` behind the existing tests. (Done in 0.16; migration and the old paths were removed in 0.18.)
 2. Overview: campaigns registry, attention queue with ack, `top --once/--json`, `nodes`.
 3. Dashboard: read-only Textual app over `top`.
 4. Actions: `act`, `advise`, policies, dashboard actions.
@@ -174,11 +174,10 @@ Each phase ships, is tested and deployed before the next.
 6. Coordinator and investigators, agent instructions, end-to-end drills (simulated SLOW, failure, reboot).
 7. NERSC adapter.
 
-## Rollout and compatibility (my calls, from the design review)
+## Rollout and compatibility
 
-- Opt-in per user. The Python version ships as mdwatch 1.0 on a separate deployment path; bash 0.x stays on its current path for members who have not moved. `mdwatch migrate` moves one user: it copies state into `~/.mdwatch`, writes a `migrated` marker in the old state folder, and installs the new scheduler entry. A last 0.x release, deployed to everyone first, makes the old `watch` exit when that marker exists, so old timers on other login nodes stop by themselves and no night has two collectors on different state roots.
-- Reversible: `mdwatch migrate --back` removes the marker and the new scheduler entry; the old state folder is never deleted by migration.
-- Live waits survive: 0.14.1 waits re-exec the installed version, so 1.0 accepts the same `wait` arguments (`--dir`, `--on`, `--fail-fast`, `--since`, `--rc`) and output.
+Done or removed: the bash 0.x line, `mdwatch migrate`, the `migrated` markers and the old state and config paths were removed in 0.18.
+
 - Tests: behaviour is the contract (events emitted, `wait`/`cancel` output and exit codes, hook input, notification text). Assertions that read internal files (`known_jobs`, `jobs/*.rate`, `last_poll`, `hosts/`) are rewritten as checks on `--json` output in phase 1, in a separate commit before the port.
 - Hosts: the CLI runs on login nodes. Commands also work where Python >= 3.12 exists but no index can be kept (read the journal directly, slower); job scripts keep calling only `mdwatch wait`/`events`.
 - Campaign membership: a job belongs to a campaign if its workdir is under one of the campaign's dirs, or it descends from a campaign job through a recorded `act resubmit`, or its comment carries `mdwatch:campaign=NAME`.
