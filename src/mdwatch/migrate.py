@@ -38,7 +38,7 @@ def _legacy_lock(legacy_state: Path):
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
-                    raise MigrateError(f"a 0.x watch pass held {legacy_state / 'watch.lock'} for {LOCK_WAIT} s; "
+                    raise MigrateError(f"a bash-collector watch pass held {legacy_state / 'watch.lock'} for {LOCK_WAIT} s; "
                                        "try again") from None
                 time.sleep(0.2)
         yield
@@ -225,7 +225,7 @@ def _config_toml(legacy_config: Path, report: list[str]) -> str | None:
             continue
         out.append(f"{name} = {scheduler.toml_value(typed)}")
     if left:
-        report.append("left in config.env (not settings of 1.0, or not valid): " + ", ".join(left))
+        report.append("left in config.env (not settings of the Python collector, or not valid): " + ", ".join(left))
     return "\n".join(out) + "\n" if len(out) > 1 else None
 
 
@@ -247,11 +247,11 @@ def migrate(cfg: Config, legacy_state: Path, legacy_config: Path, bin_path: Path
     if not legacy_state.is_dir():
         raise MigrateError(f"no legacy state at {legacy_state}")
     if legacy_state.resolve() == cfg.home.resolve():
-        raise MigrateError("the legacy state dir is the 1.0 home")
+        raise MigrateError("the legacy state dir is the new home")
     report: list[str] = []
     with _legacy_lock(legacy_state):
         if (cfg.home / "collector" / "state.json").exists() and not force:
-            raise MigrateError(f"{cfg.home} already holds 1.0 state; use --force to redo the migration")
+            raise MigrateError(f"{cfg.home} already holds Python-collector state; use --force to redo the migration")
         counts = _copy_events(cfg, legacy_state, report)
         _build_state(cfg, legacy_state, counts, report, force)
         (cfg.home / "logs").mkdir(parents=True, exist_ok=True)
@@ -274,7 +274,7 @@ def migrate(cfg: Config, legacy_state: Path, legacy_config: Path, bin_path: Path
         wait = 2 * int(cfg.get("interval"))
         sys.stderr.write(f"waiting {wait}s for other login nodes to see the switch\n")
         _settle(wait)
-    report.append(f"0.x now forwards to {bin_path}; the legacy state in {legacy_state} is kept; "
+    report.append(f"the bash collector now forwards to {bin_path}; the legacy state in {legacy_state} is kept; "
                   "undo with: mdwatch migrate --back")
     return report
 
@@ -297,7 +297,7 @@ def migrate_back(cfg: Config) -> list[str]:
         origin = json.loads((cfg.home / "migrated_from").read_text())
         legacy_state, legacy_bin = Path(origin["legacy_state"]), origin.get("legacy_bin", "")
     except (OSError, ValueError, KeyError, TypeError):
-        raise MigrateError(f"{cfg.home} was not migrated from 0.x (no migrated_from)") from None
+        raise MigrateError(f"{cfg.home} was not migrated from the bash collector (no migrated_from)") from None
     report: list[str] = []
     with _legacy_lock(legacy_state):
         (legacy_state / "migrated").unlink(missing_ok=True)
@@ -308,9 +308,9 @@ def migrate_back(cfg: Config) -> list[str]:
             except scheduler.NoScheduler as e:
                 report.append(f"scheduler: {e}")
         else:
-            report.append(f"the 0.x script is not known or not executable ({legacy_bin or 'unset'}); "
-                          "point the scheduler at it with: <0.x mdwatch> install")
-    report.append(f"events since the migration stay in {cfg.home}; 0.x will not see them")
+            report.append(f"the bash collector script is not known or not executable ({legacy_bin or 'unset'}); "
+                          "point the scheduler at it with: <bash-collector mdwatch> install")
+    report.append(f"events since the migration stay in {cfg.home}; the bash collector will not see them")
     report.append(f"the legacy state in {legacy_state} was not touched")
     return report
 
@@ -335,11 +335,11 @@ def cmd_migrate(cfg: Config, args) -> int:
         return 1
     except OSError as e:
         if (legacy_state / "migrated").exists():
-            sys.stderr.write(f"mdwatch migrate: failed: {e}; the switch marker is already written, so 0.x forwards "
-                             "to 1.0 but the scheduler was not installed. Run mdwatch install, or undo with "
+            sys.stderr.write(f"mdwatch migrate: failed: {e}; the switch marker is already written, so the bash collector "
+                             "forwards to the new install but the scheduler was not installed. Run mdwatch install, or undo with "
                              "mdwatch migrate --back.\n")
         else:
-            sys.stderr.write(f"mdwatch migrate: failed: {e}; nothing was switched (the 0.x install is still active). "
+            sys.stderr.write(f"mdwatch migrate: failed: {e}; nothing was switched (the bash-collector install is still active). "
                              "Fix it and rerun, adding --force if collector/state.json exists.\n")
         return 1
     for line in lines:

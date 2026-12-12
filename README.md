@@ -28,14 +28,14 @@ Only one collector runs at a time. Each `mdwatch watch` pass tries to take a lea
 
 The journal is the source of truth. A per-node SQLite index of it, kept under `/tmp` (set `MDWATCH_INDEX` to move it), answers `events` and `show` quickly and is rebuilt from the journal whenever it is missing. `wait` does not use the index: it reads the shared event files and `sacct`, so it runs on compute nodes too and a job can wait for another job without a login node.
 
-## Upgrading from 0.x
+## Upgrading from the bash collector
 
-Version 0.15.0 is the last bash release (branch `v0`). To move an account from 0.x to 1.0:
+Version 0.15.0 is the last bash release (branch `v0`). To move an account to the Python collector (0.16):
 
-1. Clone 1.0 beside 0.x, for example into `<share>/mdwatch1`.
-2. Do not run `install` on a migrating account: it would point the link and the timer at 1.0 with empty state, and 1.0 would announce every known job again.
-3. Run `<share>/mdwatch1/bin/mdwatch migrate`. It copies the events, job state, hooks, probes and settings of `~/.local/state/mdwatch` and `~/.config/mdwatch` into `~/.mdwatch`, points the timer at 1.0 and writes the marker `~/.local/state/mdwatch/migrated` (and `~/.mdwatch/migrated`, so a 0.x `mdwatch` called from a 1.0 hook forwards too). It then holds the 0.x lock for twice the `interval` setting so a 0.x timer on another login node, which may not see the marker yet, cannot run a pass. The 0.x `mdwatch` on your PATH and any running 0.x `wait` then forward to 1.0. `~/.local/bin/mdwatch` is not changed. `--from DIR` names a 0.x state directory other than `~/.local/state/mdwatch`, and `--force` repeats a migration.
-4. `mdwatch migrate --back` removes the marker and points the timer at the 0.x script again. All state is kept; events written since the migration stay in `~/.mdwatch` and 0.x does not see them. 0.x resumes from its migration-time state, so jobs that changed under 1.0 are announced again. A 1.0 `wait` that is already running stays on 1.0 and still finishes through `sacct`.
+1. Clone the Python collector beside the bash one, for example into `<share>/mdwatch-py`.
+2. Do not run `install` on a migrating account: it would point the link and the timer at the new install with empty state, and it would announce every known job again.
+3. Run `<share>/mdwatch-py/bin/mdwatch migrate`. It copies the events, job state, hooks, probes and settings of `~/.local/state/mdwatch` and `~/.config/mdwatch` into `~/.mdwatch`, points the timer at the new install and writes the marker `~/.local/state/mdwatch/migrated` (and `~/.mdwatch/migrated`, so a bash `mdwatch` called from a hook of the new install forwards too). It then holds the bash collector's lock for twice the `interval` setting so a bash-collector timer on another login node, which may not see the marker yet, cannot run a pass. The bash `mdwatch` on your PATH and any running bash `wait` then forward to the new install. `~/.local/bin/mdwatch` is not changed. `--from DIR` names a bash-collector state directory other than `~/.local/state/mdwatch`, and `--force` repeats a migration.
+4. `mdwatch migrate --back` removes the marker and points the timer at the bash script again. All state is kept; events written since the migration stay in `~/.mdwatch` and the bash collector does not see them. It resumes from its migration-time state, so jobs that changed under the Python collector are announced again. A Python-collector `wait` that is already running stays on it and still finishes through `sacct`.
 
 ## Commands
 
@@ -49,7 +49,7 @@ Version 0.15.0 is the last bash release (branch `v0`). To move an account from 0
 | `mdwatch watch` | one poll pass (the scheduler runs this) |
 | `mdwatch install` / `remove` | schedule or unschedule the watcher |
 | `mdwatch daemon` | foreground poll loop, a last-resort scheduler |
-| `mdwatch migrate [--from DIR] [--force]` / `migrate --back` | move a 0.x install into 1.0, or return the timer to 0.x |
+| `mdwatch migrate [--from DIR] [--force]` / `migrate --back` | move a bash-collector install into 0.16, or return the timer to the bash collector |
 
 ## Events
 
@@ -195,7 +195,7 @@ The timer can run on several machines that share the home directory, for example
 These notes apply only to the Lawrencium cluster at Berkeley Lab; the tool itself is site-independent.
 
 - `crontab` and `scrontab` are disabled for regular users, so `install` falls back to the systemd user timer. Linger is enabled for users, so the timer survives logout, but the login nodes keep it on a tmpfs root: a reboot loses linger and stops the timer until you log in and turn it on again (`loginctl enable-linger`, or `lrc-resume` from nano-lrc-skills). Enable linger and the timer on two login nodes so one keeps watching while the other reboots.
-- `/usr/bin/python3` is Python 3.6, too old for 1.0; the login nodes have `/usr/bin/python3.12`, which the shim finds.
+- `/usr/bin/python3` is Python 3.6, too old for 0.16; the login nodes have `/usr/bin/python3.12`, which the shim finds.
 - For the agent hook, LBL's CBorg gateway serves free models; configure a CBorg provider in opencode and set `MDWATCH_AGENT_MODEL` to it (for example `cborg/lbl/cborg-coder-max`).
 
 ## Development

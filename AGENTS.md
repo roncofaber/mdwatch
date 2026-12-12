@@ -17,4 +17,4 @@ All three must pass (CI runs the same, plus shellcheck on the shell files). A ne
 - `squeue` fields are `|`-separated with the free-text job comment last; add new fields before it and update the fixtures in `tests/run.sh` and the format line in `tests/fakebin.sh`.
 - Hooks run detached with a timeout; nothing in a poll may block on a hook, the network or a slow filesystem.
 - Site notes (Lawrencium) stay in the README's site section; the tool itself is site-independent.
-- Deployments (e.g. `/global/home/groups/nano/share/mdwatch1`) are never edited in place; they follow `main` by fast-forward, and the 0.x bash line lives on branch `v0`.
+- Deployments (e.g. `/global/home/groups/nano/share/mdwatch-py`) are never edited in place; they follow `main` by fast-forward, and the bash line (0.15 and earlier) lives on branch `v0`.

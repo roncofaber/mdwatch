@@ -236,7 +236,7 @@ def test_install_failure_after_the_marker_says_so(cfg, legacy, sched, tmp_path, 
     monkeypatch.setattr(scheduler, "install", lambda *a: (_ for _ in ()).throw(OSError(13, "denied")))
     assert main(["migrate", "--from", str(legacy)]) == 1
     err = capsys.readouterr().err
-    assert (legacy / "migrated").exists() and "forwards to 1.0" in err and "nothing was switched" not in err
+    assert (legacy / "migrated").exists() and "forwards to the new install" in err and "nothing was switched" not in err
 
 
 def test_force_after_back_keeps_counts_of_1_0_events(cfg, legacy, sched, tmp_path, newbin):

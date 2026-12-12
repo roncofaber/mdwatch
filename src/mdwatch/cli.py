@@ -29,8 +29,8 @@ Usage:
   mdwatch install                     create dirs, config, hooks, cron or systemd timer
   mdwatch daemon                      foreground poll loop (last-resort scheduler)
   mdwatch remove                      remove cron/timer (state is kept)
-  mdwatch migrate [--from DIR] [--force]  move a 0.x install (state, hooks, config, timer) into 1.0;
-                                      the 0.x state is kept; --back returns the timer to 0.x
+  mdwatch migrate [--from DIR] [--force]  move a bash-collector install (state, hooks, config, timer) here;
+                                      the old state is kept; --back returns the timer to the bash collector
   mdwatch version
 
 Events: SUBMITTED STARTED REQUEUED PENDING_TOO_LONG DEPENDENCY_NEVER_SATISFIED NEAR_TIMEOUT STALLED SLOW
