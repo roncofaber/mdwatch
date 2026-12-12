@@ -34,6 +34,19 @@ def test_ack_closes_and_repeat_reopens():
     assert i["open"] and i["count"] == 2
 
 
+def test_upto_ack_ignores_clock_and_reopens_on_later_event():
+    first, second = ev("1", "SLOW", 10), ev("1", "SLOW", 20)
+    a = {**ack("1:SLOW", 20), "upto": first["id"]}
+    assert listed([first], [a]) == []
+    [i] = listed([first, second], [a])
+    assert i["open"] and i["count"] == 2
+
+
+def test_unparseable_ts_stays_visible():
+    bad = {**ev("1", "FAILED", 0), "ts": "garbage"}
+    assert [i["id"] for i in listed([bad], now=T0 + 90 * 86400)] == ["1:FAILED"]
+
+
 def test_failed_needs_ack_or_success_in_same_workdir():
     failed = ev("1", "FAILED", 10, workdir="/w")
     assert listed([failed])[0]["open"]
@@ -69,5 +82,6 @@ def test_ack_cli(run, home, journal):
     assert r.returncode == 2 and not (home / "journal").exists()
     journal.append("job_event", {"jobid": "7", "state": "FAILED", "name": "n"})
     assert len(json.loads(run("attention", "--json").stdout)) == 1
+    assert "last_id" in json.loads(run("attention", "--json").stdout)[0]
     assert run("attention", "ack", "7:FAILED", "-m", "checked").returncode == 0
     assert json.loads(run("attention", "--json").stdout) == []
