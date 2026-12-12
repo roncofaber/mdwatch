@@ -4,7 +4,7 @@ import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .checks import Ctx, _announce, run_check
+from .checks import Ctx, announce, run_check
 from .config import Config
 from .slurm import QueueRow, expand_nodes, to_seconds
 from .tags import tag_set, tag_value, tags_str
@@ -141,7 +141,7 @@ def check_rate(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
             head = {"node": row.node, "elapsed": row.elapsed, "rate": rate_s, "expected_rate": expected,
                     "severe": str(int(severe)), "repeat": str(int(repeat)), "suspect_nodes": suspects, "log": log}
             tail = {"workdir": row.workdir, "tags": tags_str(tags)}
-            _announce(ctx, jobid, js, row.name, "SLOW", {**fields(*head.items()), **tail})
+            announce(ctx, jobid, js, row.name, "SLOW", {**fields(*head.items()), **tail})
             ctx.emit.notify(jobid, row.name, "SLOW",
                             f"on {row.node}: {rate_s} steps/s, expected {expected}{', still' if repeat else ''}"
                             f"{'; suspects: ' + suspects if suspects else ''}{checked}", ntags)
@@ -161,7 +161,7 @@ def check_rate(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
                 flags.add("shortonce")
             else:
                 needed = str(int((int(target) - step) / rate)) if rate > 0 else ""
-                _announce(ctx, jobid, js, row.name, "SHORT_OF_TARGET", {
+                announce(ctx, jobid, js, row.name, "SHORT_OF_TARGET", {
                     **fields(("node", row.node), ("elapsed", row.elapsed), ("timelimit", row.limit),
                              ("step", step_s), ("rate", rate_s), ("projected_step", str(projected)),
                              ("remaining_seconds", str(left)), ("needed_seconds", needed), ("log", log)),

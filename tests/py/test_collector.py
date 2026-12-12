@@ -171,3 +171,14 @@ def test_pend_at_survives_reseed(home, fake_slurm, cfg, monkeypatch):
     state.write_text('{"jobs": {"301": {"state": "PENDING", "time": 55}}}')
     js = load_state(home, open_index(cfg)).jobs["301"]
     assert (js.pend_at, js.flags, js.tags, js.rate, js.paths, js.counts) == (None, set(), [], None, None, {})
+
+
+def test_pend_since_survives_reseed(home, fake_slurm, cfg, monkeypatch):
+    from mdwatch.collector import load_state
+
+    (fake_slurm / "squeue.txt").write_text(PENDING)
+    t0 = 1800000000
+    _pend_polls(monkeypatch, cfg, [t0, t0 + 120])
+    (home / "collector/state.json").unlink()
+    js = load_state(home, open_index(cfg)).jobs["301"]
+    assert js.pend_since is not None and abs(js.pend_since - t0) < 5

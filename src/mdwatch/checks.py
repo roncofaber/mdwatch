@@ -49,7 +49,7 @@ class Ctx:
             raise LeaseLost(current.host)
 
 
-def _announce(ctx: Ctx, jobid: str, js: "JobState", name: str, state: str, fields: dict[str, str]) -> None:
+def announce(ctx: Ctx, jobid: str, js: "JobState", name: str, state: str, fields: dict[str, str]) -> None:
     ctx.check_lease()
     n = js.counts.get(state, 0) + 1
     ctx.emit.emit(jobid, name, state, n, fields)
@@ -85,7 +85,7 @@ def run_check(setting: str, jobid: str) -> str | None:
 def check_pending(ctx: Ctx, row: QueueRow, js: "JobState", prev: str | None) -> None:
     jobid, reason, tags = row.jobid, row.reason, js.tags
     if reason.startswith("DependencyNeverSatisfied") and "depnever" not in js.flags:
-        _announce(ctx, jobid, js, row.name, "DEPENDENCY_NEVER_SATISFIED", {
+        announce(ctx, jobid, js, row.name, "DEPENDENCY_NEVER_SATISFIED", {
             "reason": reason, "submitted": row.submitted, "timelimit": row.limit,
             "workdir": row.workdir, "tags": tags_str(tags)})
         ctx.emit.notify(jobid, row.name, "DEPENDENCY_NEVER_SATISFIED", "its dependency can never be met", tags)
@@ -120,7 +120,7 @@ def check_pending(ctx: Ctx, row: QueueRow, js: "JobState", prev: str | None) -> 
     ahead = own_jobs_ahead(ctx.cfg, jobid) if reason == "Priority" else []
     note = f"; behind your own {','.join(ahead)} (lower them: scontrol update JobId={ahead[0]} Nice=100)" if ahead else ""
     where = run_check(str(ctx.cfg.get("pend_check")), jobid) or ""
-    _announce(ctx, jobid, js, row.name, "PENDING_TOO_LONG", {
+    announce(ctx, jobid, js, row.name, "PENDING_TOO_LONG", {
         "reason": reason, "pending_hours": str(waited // 60), "pending_minutes": str(waited),
         "submitted": row.submitted, "timelimit": row.limit, "workdir": row.workdir,
         "ahead_own": ",".join(ahead), "pend_check": where, "repeat": str(int(repeat)),
@@ -132,24 +132,27 @@ def check_pending(ctx: Ctx, row: QueueRow, js: "JobState", prev: str | None) -> 
 
 
 def _recent_file(path: str, depth: int, cutoff: float) -> bool:
-    def walk(d: str, level: int) -> bool:
-        try:
-            with os.scandir(d) as it:
-                for e in it:
-                    try:
-                        if e.is_file(follow_symlinks=False):
-                            if e.stat(follow_symlinks=False).st_mtime > cutoff:
-                                return True
-                        elif level < depth and e.is_dir(follow_symlinks=False) and walk(e.path, level + 1):
-                            return True
-                    except OSError:
-                        continue
-        except OSError:
-            pass
+    def walk(top: str) -> bool:
+        stack = [(top, 1)]
+        while stack:
+            d, level = stack.pop()
+            try:
+                with os.scandir(d) as it:
+                    for e in it:
+                        try:
+                            if e.is_file(follow_symlinks=False):
+                                if e.stat(follow_symlinks=False).st_mtime > cutoff:
+                                    return True
+                            elif level < depth and e.is_dir(follow_symlinks=False):
+                                stack.append((e.path, level + 1))
+                        except OSError:
+                            continue
+            except OSError:
+                pass
         return False
 
     if os.path.isdir(path) and not os.path.islink(path):
-        return depth >= 1 and walk(path, 1)
+        return depth >= 1 and walk(path)
     try:
         return os.path.isfile(path) and not os.path.islink(path) and os.stat(path).st_mtime > cutoff
     except OSError:
@@ -178,7 +181,7 @@ def check_running(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
     if warn != "off" and not warn.isdecimal():
         warn = str(ctx.cfg.get("walltime_warn"))
     if warn != "off" and limit > 0 and "near" not in flags and e * 100 // limit >= int(warn):
-        _announce(ctx, jobid, js, row.name, "NEAR_TIMEOUT", {
+        announce(ctx, jobid, js, row.name, "NEAR_TIMEOUT", {
             "node": row.node, "elapsed": row.elapsed, "timelimit": row.limit,
             "workdir": row.workdir, "tags": tags_str(tags)})
         ctx.emit.notify(jobid, row.name, "NEAR_TIMEOUT", f"at {row.elapsed} of {row.limit}", tags)
@@ -189,7 +192,7 @@ def check_running(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
         if _job_active(ctx, jobid, js, row.workdir, stall):
             flags.discard("stall")
         elif "stall" not in flags:
-            _announce(ctx, jobid, js, row.name, "STALLED", {
+            announce(ctx, jobid, js, row.name, "STALLED", {
                 "node": row.node, "elapsed": row.elapsed, "timelimit": row.limit,
                 "workdir": row.workdir, "idle_minutes": str(stall), "tags": tags_str(tags)})
             ctx.emit.notify(jobid, row.name, "STALLED", f"on {row.node}: no output for {stall} min", tags)

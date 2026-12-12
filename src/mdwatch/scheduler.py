@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -56,9 +57,12 @@ def active() -> str:
 def current_bin() -> str:
     for line in _crontab() or []:
         if MARK in line:
-            head = line.split(MARK)[0].split()
-            if len(head) >= 7 and head[-1] == "watch":
-                return head[5]
+            try:
+                words = shlex.split(line.split(MARK)[0])
+            except ValueError:
+                continue
+            if len(words) == 7 and words[-1] == "watch":
+                return words[5]
     try:
         text = (_unit_dir() / "mdwatch.service").read_text()
     except OSError:
@@ -66,7 +70,10 @@ def current_bin() -> str:
         text = r.stdout if r else ""
     for line in text.splitlines():
         if line.startswith("ExecStart="):
-            words = line[len("ExecStart="):].split()
+            try:
+                words = shlex.split(line[len("ExecStart="):].replace("%%", "%"))
+            except ValueError:
+                continue
             if len(words) == 2 and words[1] == "watch":
                 return words[0]
     return ""
@@ -77,9 +84,14 @@ def _install_cron(bin_path: Path) -> bool:
     if current is None:
         return False
     lines = [line for line in current if MARK not in line]
-    lines.append(f"* * * * * {bin_path} watch {MARK}")
+    lines.append(f"* * * * * {shlex.quote(str(bin_path))} watch {MARK}")
     r = _run(["crontab", "-"], "\n".join(lines) + "\n")
     return bool(r and r.returncode == 0)
+
+
+def _unit_quote(path: str) -> str:
+    escaped = path.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+    return f'"{escaped}"'
 
 
 def _install_systemd(bin_path: Path) -> bool:
@@ -87,7 +99,7 @@ def _install_systemd(bin_path: Path) -> bool:
     unit_dir.mkdir(parents=True, exist_ok=True)
     (unit_dir / "mdwatch.service").write_text(
         "[Unit]\nDescription=mdwatch SLURM job watcher (one pass)\n\n"
-        f"[Service]\nType=oneshot\nKillMode=process\nExecStart={bin_path} watch\n")
+        f"[Service]\nType=oneshot\nKillMode=process\nExecStart={_unit_quote(str(bin_path))} watch\n")
     (unit_dir / "mdwatch.timer").write_text(
         "[Unit]\nDescription=Run mdwatch every minute\n\n"
         "[Timer]\nOnBootSec=30\nOnUnitActiveSec=60\n\n[Install]\nWantedBy=timers.target\n")

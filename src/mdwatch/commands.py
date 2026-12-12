@@ -3,15 +3,15 @@ import os
 import re
 import stat
 import sys
+from urllib.parse import urlsplit
 
 from . import __version__, fsutil, lease, slurm
-from .collector import _beat_time
+from .collector import beat_time
 from .config import SETTINGS
 from .index import open_index
 from .journal import Journal
 from .scheduler import active
 
-_USERINFO = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@]*@")
 _JOBID = re.compile(r"[0-9]+(_[0-9]+)?")
 
 
@@ -62,8 +62,7 @@ def cmd_events(cfg, args) -> int:
         sys.stderr.write("usage: mdwatch events [N] [--json]\n")
         return 2
     n = int(rest[0]) if rest else 10
-    events = open_index(cfg).events()
-    events = events[-n:] if n > 0 else []
+    events = open_index(cfg).last_events(n)
     if as_json:
         print(json.dumps(events))
         return 0
@@ -97,7 +96,9 @@ def _tail(path: str, lines: int) -> str | None:
                     break
     except OSError:
         return None
-    return b"".join(data.splitlines(keepends=True)[-lines:]).decode(errors="replace")
+    *whole, rest = data.split(b"\n")
+    kept = [line + b"\n" for line in whole] + ([rest] if rest else [])
+    return b"".join(kept[-lines:]).decode(errors="replace")
 
 
 def cmd_show(cfg, args) -> int:
@@ -130,7 +131,7 @@ def _hosts(cfg, now: int) -> list[dict]:
     out = []
     for path in sorted((cfg.home / "hosts").glob("*")):
         if path.is_file() and not path.name.endswith(".alerted") and not path.name.startswith("."):
-            out.append({"host": path.name, "age_min": (now - _beat_time(path)) // 60})
+            out.append({"host": path.name, "age_min": (now - beat_time(path)) // 60})
     return out
 
 
@@ -162,7 +163,15 @@ def _index_where(cfg) -> str:
 
 
 def _mask_url(url: str) -> str:
-    return _USERINFO.sub(r"\1***@", url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
+    body = parts.netloc + parts.path
+    if "@" not in body:
+        return url
+    host, slash, path = body.rpartition("@")[2].partition("/")
+    return parts._replace(netloc=f"***@{host}", path=slash + path).geturl()
 
 
 def _shown(key: str, value):

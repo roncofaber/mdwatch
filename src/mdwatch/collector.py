@@ -9,7 +9,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from . import fsutil, lease
-from .checks import Ctx, LeaseLost, _announce, check_pending, check_running
+from .checks import (
+    Ctx,
+    LeaseLost,
+    _submit_epoch,
+    announce,
+    check_pending,
+    check_running,
+)
 from .config import TERMINAL_EVENTS, Config
 from .emit import Emitter
 from .index import Index, open_index
@@ -119,13 +126,15 @@ def _seed(index: Index, now: int, keep_hours: int | None) -> CollectorState:
         s = str(ev.get("state"))
         js.counts[s] = js.counts.get(s, 0) + 1
         if s in ("STARTED", "REQUEUED"):
-            js.flags, js.slow_at, js.pend_at = set(), None, None
+            js.flags, js.slow_at, js.pend_at, js.pend_since = set(), None, None, None
         elif s in SPELL_FLAGS:
             js.flags.add(SPELL_FLAGS[s])
         elif s == "SLOW":
             js.slow_at = _epoch(str(ev.get("timestamp", "")))
         elif s == "PENDING_TOO_LONG":
             js.pend_at = _epoch(str(ev.get("timestamp", "")))
+        if js.state == "PENDING" and js.pend_since is None and s in PENDING_EVENTS:
+            js.pend_since = _submit_epoch(str(ev.get("submitted", ""))) or _epoch(str(ev.get("timestamp", "")))
     return st
 
 
@@ -194,7 +203,7 @@ def _heartbeat(cfg: Config, now: int) -> None:
     fsutil.atomic_write(cfg.home / "hosts" / str(cfg.get("hostname")), f"{now}\n")
 
 
-def _beat_time(path: Path) -> int:
+def beat_time(path: Path) -> int:
     try:
         return int(path.read_text().strip())
     except (OSError, ValueError):
@@ -213,7 +222,7 @@ def _check_hosts(cfg: Config, st: CollectorState, emit: Emitter, now: int) -> No
         h = path.name
         if not path.is_file() or h == me or h.startswith("."):
             continue
-        age = now - _beat_time(path)
+        age = now - beat_time(path)
         if age > 7 * 86400:
             path.unlink(missing_ok=True)
             st.alerted_hosts.discard(h)
@@ -282,11 +291,11 @@ def _queue_job(ctx: Ctx, row) -> None:
     state = row.state
     if state in PENDING_STATES:
         if not prev:
-            _announce(ctx, jobid, js, row.name, "SUBMITTED",
+            announce(ctx, jobid, js, row.name, "SUBMITTED",
                       {"workdir": row.workdir, "timelimit": row.limit, "tags": tags_str(tags)})
             ctx.emit.notify(jobid, row.name, "SUBMITTED", "", tags)
         elif prev == "RUNNING":
-            _announce(ctx, jobid, js, row.name, "REQUEUED", {"workdir": row.workdir, "tags": tags_str(tags)})
+            announce(ctx, jobid, js, row.name, "REQUEUED", {"workdir": row.workdir, "tags": tags_str(tags)})
             ctx.emit.notify(jobid, row.name, "REQUEUED", "", tags)
             js.flags, js.pend_since, js.rate, js.slow_at, js.pend_at = set(), None, None, None, None
         state = "PENDING"
@@ -295,7 +304,7 @@ def _queue_job(ctx: Ctx, row) -> None:
     elif state in RUNNING_STATES:
         if not prev or prev == "PENDING":
             before = slow_nodes_before(st, jobid, row.node, now, int(cfg.get("slow_memory")))
-            _announce(ctx, jobid, js, row.name, "STARTED", {
+            announce(ctx, jobid, js, row.name, "STARTED", {
                 "node": row.node, "timelimit": row.limit, "workdir": row.workdir,
                 "slow_nodes_of": before, "tags": tags_str(tags)})
             detail = f"on {row.node}" + (f"; same nodes as SLOW job {before}" if before else "")
@@ -344,7 +353,7 @@ def _finish_job(ctx: Ctx, row, rss: dict, seen: set[str]) -> None:
                 final[k] = v
     why = _intent(cfg, jobid) if state == "CANCELLED" else ""
     js = known or JobState(state="", time=now)
-    _announce(ctx, jobid, js, row.name, state, {
+    announce(ctx, jobid, js, row.name, state, {
         "exitcode": row.exitcode, "node": row.node, "elapsed": row.elapsed, "timelimit": row.limit,
         "time_used": time_used, "cpus": row.ncpus, "cpu_efficiency": cpu_eff, "max_rss": mem,
         "req_mem": row.reqmem, "workdir": row.workdir, "stdout": row.stdout, "stderr": row.stderr,

@@ -1,6 +1,7 @@
 import math
 import re
 import subprocess
+import sys
 from dataclasses import dataclass
 
 from .config import TERMINAL_EVENTS, Config  # noqa: F401  (re-exported)
@@ -242,4 +243,12 @@ def expand_nodes(nodelist: str) -> list[str]:
 
 
 def scancel(cfg: Config, ids: list[str]) -> bool:
-    return _run(["scancel", *_cluster_args(cfg), *ids]) is not None
+    try:
+        p = subprocess.run(["scancel", *_cluster_args(cfg), *ids], capture_output=True, text=True,
+                           errors="replace", check=False)
+    except OSError as e:
+        sys.stderr.write(f"mdwatch cancel: scancel failed: {e}\n")
+        return False
+    if p.returncode != 0 and p.stderr:
+        sys.stderr.write(p.stderr if p.stderr.endswith("\n") else p.stderr + "\n")
+    return p.returncode == 0
