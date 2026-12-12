@@ -1,9 +1,9 @@
 import os
 import re
-import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from . import fsutil
 from .checks import Ctx, announce, run_check
 from .config import Config
 from .slurm import QueueRow, expand_nodes, to_seconds
@@ -44,13 +44,10 @@ def run_probe(cfg: Config, name: str, mode: str, dirs: list[str], env: dict[str,
         return []
     full = {**os.environ, **env, "MDWATCH_SCAN_DEPTH": str(cfg.get("stall_depth"))}
     try:
-        p = subprocess.run(
-            ["timeout", str(cfg.get("probe_timeout")), str(path), mode, *dirs],
-            capture_output=True, text=True, errors="replace", env=full, check=False,
-        )
+        _, stdout, _ = fsutil.run_bounded([str(path), mode, *dirs], int(cfg.get("probe_timeout")), env=full)
     except OSError:
         return []
-    pairs = [tuple(ln.split("=", 1)) for ln in p.stdout.splitlines() if _KV.match(ln)]
+    pairs = [tuple(ln.split("=", 1)) for ln in stdout.splitlines() if _KV.match(ln)]
     return pairs[:50]
 
 

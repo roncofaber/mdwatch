@@ -1,6 +1,4 @@
-import os
 import shlex
-import signal
 import subprocess
 
 from . import fsutil
@@ -9,18 +7,6 @@ from .index import open_index
 
 _FIELDS = ("node", "layer", "partition", "recheck", "status", "reason")
 _EVIDENCE = frozenset({"SLOW", "NODE_FAIL"})
-
-
-def _run(cmd: list[str], timeout: int) -> subprocess.CompletedProcess:
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                            errors="replace", start_new_session=True)
-    try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
-        proc.communicate()
-        raise
-    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
 def excluded(cfg) -> tuple[list[dict], str | None]:
@@ -33,16 +19,16 @@ def excluded(cfg) -> tuple[list[dict], str | None]:
         return [], None
     timeout = int(cfg.get("probe_timeout"))
     try:
-        p = _run(cmd, timeout)
-    except subprocess.TimeoutExpired:
-        return [], f"excluded_cmd failed: timed out after {timeout}s"
+        code, stdout, stderr = fsutil.run_bounded(cmd, timeout)
     except (OSError, subprocess.SubprocessError) as e:
         return [], f"excluded_cmd failed: {e}"
-    if p.returncode != 0:
-        detail = (p.stderr.strip().splitlines() or [f"exit {p.returncode}"])[-1]
-        return [], f"excluded_cmd failed: exit {p.returncode}: {detail}"
+    if code is None:
+        return [], f"excluded_cmd failed: timed out after {timeout}s"
+    if code != 0:
+        detail = (stderr.strip().splitlines() or [f"exit {code}"])[-1]
+        return [], f"excluded_cmd failed: exit {code}: {detail}"
     entries, bad = [], 0
-    for line in p.stdout.splitlines():
+    for line in stdout.splitlines():
         if not line.strip():
             continue
         parts = line.split("\t", len(_FIELDS) - 1)

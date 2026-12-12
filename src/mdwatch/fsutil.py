@@ -1,5 +1,7 @@
 import os
+import signal
 import socket
+import subprocess
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,3 +30,19 @@ def atomic_write(path: Path, data: str, mode: int = 0o644) -> None:
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def run_bounded(argv: list[str], timeout: float, input: str | None = None,
+                env: dict[str, str] | None = None) -> tuple[int | None, str, str]:
+    """Run argv in its own process group; on timeout kill the whole group and return (None, out, err)."""
+    proc = subprocess.Popen(
+        argv, stdin=subprocess.DEVNULL if input is None else subprocess.PIPE,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace", env=env,
+        start_new_session=True)
+    try:
+        out, err = proc.communicate(input, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        out, err = proc.communicate()
+        return None, out or "", err or ""
+    return proc.returncode, out, err
