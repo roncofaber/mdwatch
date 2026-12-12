@@ -272,12 +272,12 @@ def cmd_campaign(cfg, args) -> int:
 def cmd_attention(cfg, args) -> int:
     from . import attention
 
-    usage = "usage: mdwatch attention [--all] [--json] | ack ID... -m WHY [--by NAME]\n"
+    usage = "usage: mdwatch attention [--all] [--json] | ack ID... -m WHY [--by NAME] [--until resolved|DUR]\n"
     argv = list(args.args)
     if argv and argv[0] == "ack":
         rest = argv[1:]
         opts = {}
-        for flag in ("-m", "--by"):
+        for flag in ("-m", "--by", "--until"):
             if flag in rest:
                 i = rest.index(flag)
                 if i + 1 >= len(rest):
@@ -288,7 +288,14 @@ def cmd_attention(cfg, args) -> int:
         if not rest or not opts.get("-m"):
             sys.stderr.write(usage)
             return 2
-        return attention.ack(cfg, rest, opts.get("--by") or str(cfg.get("user")), opts["-m"])
+        until: str | int | None = opts.get("--until")
+        if until is not None and until != "resolved":
+            secs = slurm.duration_seconds(until)
+            if not secs:
+                sys.stderr.write(usage)
+                return 2
+            until = fsutil.now() + secs
+        return attention.ack(cfg, rest, opts.get("--by") or str(cfg.get("user")), opts["-m"], until)
     rest, as_json = _split_json(argv)
     show_all = "--all" in rest
     if [a for a in rest if a != "--all"]:

@@ -29,7 +29,11 @@ Usage:
   mdwatch attention [--all] [--json]  open problems (failed, stalled, slow, ... jobs and down hosts);
                                       escalated after MDWATCH_ATTENTION_TIMEOUT minutes, items whose last
                                       event is older than MDWATCH_ATTENTION_DAYS days are not listed
-  mdwatch attention ack ID... -m WHY [--by NAME]   close items (ID is JOBID:STATE or host:HOST:HOST_DOWN)
+  mdwatch attention ack ID... -m WHY [--by NAME] [--until resolved|DUR]
+                                      close items (ID is JOBID:STATE or host:HOST:HOST_DOWN); --until also
+                                      drops PENDING_TOO_LONG and SLOW repeats that bring nothing new (same
+                                      reason, own jobs ahead and pend_check output; same severity) until the
+                                      item resolves or for DUR (N hours, Nh or Nm)
   mdwatch nodes [--json]              nodes on the exclusion list (MDWATCH_EXCLUDED_CMD, TSV lines
                                       NODE LAYER PARTITION RECHECK STATUS REASON) and suspect nodes named
                                       in SLOW or NODE_FAIL events of the last MDWATCH_SLOW_MEMORY days;

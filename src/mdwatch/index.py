@@ -89,9 +89,12 @@ class Index:
             args.append(limit)
         return [_strip(b) for (b,) in self.db.execute(sql, args)]
 
-    def records(self, kind: str, since: str | None = None) -> list[dict]:
+    def records(self, kind: str, since: str | None = None, jobid: str | None = None) -> list[dict]:
         sql = "select body from records where kind=?"
         args: list = [kind]
+        if jobid is not None:
+            sql += " and jobid=?"
+            args.append(jobid)
         if since is not None:
             sql += " and ts>=?"
             args.append(since)

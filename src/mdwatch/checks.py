@@ -1,7 +1,7 @@
 import os
 import shlex
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -36,6 +36,7 @@ class Ctx:
     now: int
     held: lease.Lease | None = None
     checked: bool = False
+    holds: dict[str, dict] = field(default_factory=dict)
 
     def new_job(self) -> None:
         self.checked = False
@@ -119,6 +120,11 @@ def check_pending(ctx: Ctx, row: QueueRow, js: "JobState", prev: str | None) -> 
     ahead = own_jobs_ahead(ctx.cfg, jobid) if reason == "Priority" else []
     note = f"; behind your own {','.join(ahead)} (lower them: scontrol update JobId={ahead[0]} Nice=100)" if ahead else ""
     where = run_check(str(ctx.cfg.get("pend_check")), jobid, int(ctx.cfg.get("check_timeout"))) or ""
+    last = ctx.holds.get(f"{jobid}:PENDING_TOO_LONG")
+    if repeat and last is not None and tuple(last.get(k, "") for k in ("reason", "ahead_own", "pend_check")) \
+            == (reason, ",".join(ahead), where):
+        js.pend_at = ctx.now
+        return
     announce(ctx, jobid, js, row.name, "PENDING_TOO_LONG", {
         "reason": reason, "pending_hours": str(waited // 60), "pending_minutes": str(waited),
         "submitted": row.submitted, "timelimit": row.limit, "workdir": row.workdir,

@@ -150,7 +150,31 @@ def load_with_health(cfg, health: dict, now: int | None = None, include_closed: 
     return found
 
 
-def ack(cfg, ids: list[str], by: str, why: str) -> int:
+def held(index, now: int) -> dict[str, dict]:
+    """Items an `ack --until` still holds, mapped to the item's newest event."""
+    out: dict[str, dict] = {}
+    for a in index.records("ack"):
+        until, item = a.get("until"), str(a.get("item", ""))
+        jobid, _, state = item.rpartition(":")
+        if until is None or not jobid or item.startswith("host:"):
+            continue
+        evs = index.records("job_event", jobid=jobid)
+        ids = [str(e["id"]) for e in evs]
+        upto = str(a.get("upto"))
+        if upto not in ids:
+            continue
+        if until == "resolved":
+            if _resolution(state, evs[ids.index(upto) + 1:]) is not None:
+                continue
+        elif not isinstance(until, int | float) or now >= until:
+            continue
+        mine = [e for e in evs if e.get("state") == state]
+        if mine:
+            out[item] = mine[-1]
+    return out
+
+
+def ack(cfg, ids: list[str], by: str, why: str, until: str | int | None = None) -> int:
     if "collector" in ids:
         sys.stderr.write("mdwatch attention: the collector item cannot be acknowledged; "
                          "it closes when a collector holds the lease and hosts beat\n")
@@ -162,5 +186,8 @@ def ack(cfg, ids: list[str], by: str, why: str) -> int:
         return 2
     journal = Journal(cfg.home, str(cfg.get("hostname")))
     for item_id in dict.fromkeys(ids):
-        journal.append("ack", {"item": item_id, "by": by, "why": why, "upto": known[item_id]})
+        rec = {"item": item_id, "by": by, "why": why, "upto": known[item_id]}
+        if until is not None:
+            rec["until"] = until
+        journal.append("ack", rec)
     return 0
