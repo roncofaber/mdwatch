@@ -101,7 +101,7 @@ def _seed(index: Index, now: int, keep_hours: int | None) -> CollectorState:
         if t is not None:
             last[str(ev.get("jobid"))] = max(last.get(str(ev.get("jobid")), 0), t)
     for jid, state in index.latest_states().items():
-        if keep is not None and now - last.get(jid, now) > keep:
+        if state in TERMINAL and keep is not None and now - last.get(jid, now) > keep:
             continue
         if state in TERMINAL:
             known = state
@@ -412,10 +412,10 @@ def run_pass(cfg: Config) -> int:
                     ctx.check_lease(fresh=True)
                 except LeaseLost as e:
                     lost = e
-            if lost is None:
-                try:
-                    emit.flush()
-                finally:
+            try:
+                emit.flush()
+            finally:
+                if lost is None:
                     save_state(cfg.home, st)
         if lost is not None:
             print(f"lease lost to {lost.host}", file=sys.stderr)

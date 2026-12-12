@@ -1,5 +1,6 @@
 from mdwatch.collector import run_pass
 from mdwatch.config import load_config
+from mdwatch.fsutil import now as fsutil_now
 from mdwatch.index import open_index
 
 RUNNING = "101|RUNNING|sim|n1|5:00|1:00:00|/w|None||(null)\n"
@@ -25,6 +26,8 @@ def test_two_collectors_one_event_each(home, fake_slurm, monkeypatch, cfg):
 
 
 def test_stale_pass_stops_when_lease_is_lost(home, fake_slurm, cfg, monkeypatch, capsys):
+    monkeypatch.setenv("MDWATCH_NTFY_TOPIC", "t")
+    monkeypatch.setenv("MDWATCH_NTFY_STATES", "STARTED")
     import json
 
     from mdwatch import collector
@@ -41,6 +44,8 @@ def test_stale_pass_stops_when_lease_is_lost(home, fake_slurm, cfg, monkeypatch,
     assert "lease lost to b" in capsys.readouterr().err
     assert [e["jobid"] for e in open_index(load_config()).events()] == ["101"]
     assert not (home / "collector/state.json").exists()
+    log = (fake_slurm / "curl.log").read_text()
+    assert "job 101" in log and "job 102" not in log
 
 
 def test_lost_state_does_not_reannounce(home, fake_slurm, cfg):
@@ -101,3 +106,16 @@ def test_failing_job_does_not_stop_the_others(home, fake_slurm, cfg, monkeypatch
     assert run_pass(cfg) == 0
     assert "job 101: check failed: ZeroDivisionError" in capsys.readouterr().err
     assert sorted(e["jobid"] for e in open_index(cfg).events()) == ["101", "102"]
+
+
+def test_reseed_keeps_live_jobs_older_than_keep_hours(home, fake_slurm, cfg, monkeypatch):
+    from mdwatch.collector import load_state
+    from mdwatch.emit import Emitter
+    from mdwatch.journal import Journal
+
+    em = Emitter(cfg, Journal(home, "x"), 1)
+    em.emit("101", "sim", "STARTED", 1, {})
+    em.emit("102", "sim", "FINISHED", 1, {})
+    monkeypatch.setenv("MDWATCH_NOW", str(fsutil_now() + 30 * 86400))
+    jobs = load_state(home, open_index(cfg), 48).jobs
+    assert set(jobs) == {"101"}
