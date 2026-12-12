@@ -8,12 +8,13 @@ from .journal import Journal
 
 PROBLEMS = frozenset({
     "FAILED", "TIMEOUT", "OUT_OF_MEMORY", "NODE_FAIL", "SLOW", "STALLED", "PENDING_TOO_LONG",
-    "DEPENDENCY_NEVER_SATISFIED", "BOOT_FAIL", "DEADLINE", "SHORT_OF_TARGET", "HOST_DOWN",
+    "DEPENDENCY_NEVER_SATISFIED", "BOOT_FAIL", "DEADLINE", "SHORT_OF_TARGET", "HOST_DOWN", "PREEMPTED",
 })
 _ENDS_ON_TERMINAL = frozenset({
     "SLOW", "STALLED", "SHORT_OF_TARGET", "PENDING_TOO_LONG", "DEPENDENCY_NEVER_SATISFIED",
 })
-_ENDS_ON_STARTED = frozenset({"PENDING_TOO_LONG", "DEPENDENCY_NEVER_SATISFIED"})
+_ENDS_ON_STARTED = frozenset({"PENDING_TOO_LONG", "DEPENDENCY_NEVER_SATISFIED", "PREEMPTED"})
+_ENDS_ON_REQUEUED = frozenset({"PREEMPTED"})
 
 
 def epoch(ts: str, now: float) -> float:
@@ -45,6 +46,8 @@ def _resolution(state: str, after: list[dict]) -> dict | None:
             return {"event": s}
         if state in _ENDS_ON_STARTED and s == "STARTED":
             return {"event": s}
+        if state in _ENDS_ON_REQUEUED and s == "REQUEUED":
+            return {"event": s}
     return None
 
 
@@ -53,12 +56,12 @@ def items(events: list[dict], acks: list[dict], now: int, timeout_min: int, days
     pos = {str(e["id"]): n for n, e in enumerate(events)}
     pos.update({str(e["id"]): n for n, e in enumerate(host_events)})
     all_jobs = summarize(events)
-    finished_in_workdir: dict[str, list[str]] = {}
+    finished_in_workdir: dict[tuple[str, str], list[str]] = {}
     for job in all_jobs.values():
         if job.workdir:
             for e in job.events:
                 if e.get("state") == "FINISHED":
-                    finished_in_workdir.setdefault(job.workdir, []).append(str(e["ts"]))
+                    finished_in_workdir.setdefault((job.workdir, job.name), []).append(str(e["ts"]))
 
     groups: dict[str, list[dict]] = {}
     for e in events:
@@ -74,7 +77,7 @@ def items(events: list[dict], acks: list[dict], now: int, timeout_min: int, days
         if closed_by is None:
             closed_by = _resolution(state, job.events[job.events.index(evs[-1]) + 1:])
         if closed_by is None and state in TERMINAL and any(
-                t > last_ts for t in finished_in_workdir.get(job.workdir, [])):
+                t > last_ts for t in finished_in_workdir.get((job.workdir, job.name), [])):
             closed_by = {"event": "FINISHED"}
         out.append(_item(item_id, jobid, state, evs, job.name, job.workdir, closed_by, acks,
                          now, timeout_min, pos))
@@ -129,7 +132,29 @@ def load(cfg, now: int | None = None, include_closed: bool = False, days: int | 
     )
 
 
+def silent_detail(h: dict) -> str:
+    if h["lease"] is None:
+        return "no collector lease"
+    if h["lease"]["expires_in"] <= 0:
+        return f"lease of {h['lease']['host']} expired {-h['lease']['expires_in'] // 60} min ago"
+    return "no host heartbeat within host_stale"
+
+
+def load_with_health(cfg, health: dict, now: int | None = None, include_closed: bool = False) -> list[dict]:
+    found = load(cfg, now=now, include_closed=include_closed)
+    if not health["collector_ok"]:
+        found.insert(0, {
+            "id": "collector", "jobid": None, "state": "COLLECTOR_SILENT", "first_ts": "", "last_ts": "",
+            "last_id": "", "count": 1, "name": silent_detail(health), "workdir": "", "open": True,
+            "escalated": True, "closed_by": None})
+    return found
+
+
 def ack(cfg, ids: list[str], by: str, why: str) -> int:
+    if "collector" in ids:
+        sys.stderr.write("mdwatch attention: the collector item cannot be acknowledged; "
+                         "it closes when a collector holds the lease and hosts beat\n")
+        return 2
     known = {i["id"]: i["last_id"] for i in load(cfg, include_closed=True, days=10**6)}
     unknown = [i for i in ids if i not in known]
     if unknown:

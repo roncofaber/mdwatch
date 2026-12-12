@@ -294,7 +294,10 @@ def cmd_attention(cfg, args) -> int:
     if [a for a in rest if a != "--all"]:
         sys.stderr.write(usage)
         return 2
-    found = attention.load(cfg, include_closed=show_all)
+    from . import overview
+
+    found = attention.load_with_health(
+        cfg, overview.health(cfg, fsutil.now()), include_closed=show_all)
     if as_json:
         print(json.dumps(found))
         return 0

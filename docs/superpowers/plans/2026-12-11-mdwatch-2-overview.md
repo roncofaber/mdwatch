@@ -25,7 +25,7 @@
 ## Rulings (planner's calls)
 
 - Attention items are derived, not stored: an item is `JOBID:STATE` (or `host:HOST:HOST_DOWN`), built from the latest problem event of that job and state. An `ack` journal record `{"item", "by", "why"}` closes it for every event up to the ack's time; a later event of the same item reopens it (a repeated SLOW after an ack is new evidence).
-- Resolution without ack: any terminal event of the job resolves its SLOW, STALLED, SHORT_OF_TARGET, PENDING_TOO_LONG and DEPENDENCY_NEVER_SATISFIED items; STARTED resolves PENDING_TOO_LONG and DEPENDENCY_NEVER_SATISFIED; HOST_BACK resolves HOST_DOWN. A terminal problem (FAILED etc.) stays open until acked, unless the same workdir later has a job that FINISHED.
+- Resolution without ack: any terminal event of the job resolves its SLOW, STALLED, SHORT_OF_TARGET, PENDING_TOO_LONG and DEPENDENCY_NEVER_SATISFIED items; STARTED resolves PENDING_TOO_LONG and DEPENDENCY_NEVER_SATISFIED; HOST_BACK resolves HOST_DOWN. A terminal problem (FAILED etc.) stays open until acked, unless a later job with the same workdir and the same job name FINISHED. PREEMPTED is a problem too: a later REQUEUED or STARTED of the same job resolves it.
 - `attention_days` (default 14): items whose latest event is older are not listed. Visible setting, printed in the `top` header.
 - Rate vs expected: the expected rate is the job's `rate=` tag; the measured rate is the newest SLOW event's `rate`. No other progress figure in phase 2.
 - Excluded nodes: setting `excluded_cmd` (default empty: no excluded section). Its stdout is TSV, one node per line: `NODE  LAYER  PARTITION  RECHECK  STATUS  REASON`. nano-lrc-skills gets `lrc-exclude list --tsv` printing exactly that (Task 5).

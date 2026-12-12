@@ -61,3 +61,22 @@ def test_top_once_sections(cfg, fake_slurm, journal, tmp_path, monkeypatch, caps
 def test_status_unchanged(run):
     keys = set(json.loads(run("status", "--json").stdout))
     assert {"version", "hosts", "lease", "warnings", "known_jobs", "settings", "index"} <= keys
+
+
+def test_host_stale_zero_turns_heartbeat_check_off(cfg, fake_slurm, monkeypatch):
+    now = fsutil.now()
+    (cfg.home / "hosts").mkdir(parents=True)
+    (cfg.home / "hosts" / "n1").write_text(f"{now - 90}\n")
+    (cfg.home / "lease").write_text(json.dumps({"host": "n1", "pid": 1, "epoch": 3, "expires": now + 120}))
+    monkeypatch.setenv("MDWATCH_HOST_STALE", "0")
+    from mdwatch.config import load_config
+
+    c = load_config()
+    h = overview.health(c, now)
+    assert h["collector_ok"] and h["silent"] == []
+    (cfg.home / "lease").write_text(json.dumps({"host": "n1", "pid": 1, "epoch": 3, "expires": now - 5}))
+    assert not overview.health(c, now)["collector_ok"]
+
+
+def test_top_header_prints_host_stale(cfg, fake_slurm):
+    assert "host_stale 15" in overview.render(overview.snapshot(cfg))

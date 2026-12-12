@@ -47,13 +47,24 @@ def test_unparseable_ts_stays_visible():
     assert [i["id"] for i in listed([bad], now=T0 + 90 * 86400)] == ["1:FAILED"]
 
 
-def test_failed_needs_ack_or_success_in_same_workdir():
-    failed = ev("1", "FAILED", 10, workdir="/w")
+def test_failed_needs_ack_or_success_of_same_name_and_workdir():
+    failed = ev("1", "FAILED", 10, workdir="/w", name="a")
     assert listed([failed])[0]["open"]
-    other_dir = ev("2", "FINISHED", 20, workdir="/x")
-    assert listed([failed, other_dir])[0]["open"]
-    [i] = listed([failed, ev("2", "FINISHED", 20, workdir="/w")], include_closed=True)
+    assert listed([failed, ev("2", "FINISHED", 20, workdir="/x", name="a")])[0]["open"]
+    assert listed([failed, ev("3", "FINISHED", 20, workdir="/w", name="b")])[0]["open"]
+    [i] = listed([failed, ev("2", "FINISHED", 20, workdir="/w", name="a")], include_closed=True)
     assert i["closed_by"] == {"event": "FINISHED"}
+
+
+def test_preempted_open_until_requeued_or_started_or_acked():
+    pre = ev("1", "PREEMPTED", 10)
+    [i] = listed([pre])
+    assert i["id"] == "1:PREEMPTED" and i["open"]
+    for state in ("REQUEUED", "STARTED"):
+        [i] = listed([pre, ev("1", state, 20)], include_closed=True)
+        assert i["closed_by"] == {"event": state}
+    assert listed([pre, ev("1", "CANCELLED", 20)])[0]["open"]
+    assert listed([pre], [ack("1:PREEMPTED", 20)]) == []
 
 
 def test_escalation_and_order():
@@ -81,7 +92,18 @@ def test_ack_cli(run, home, journal):
     r = run("attention", "ack", "999:FAILED", "-m", "x")
     assert r.returncode == 2 and not (home / "journal").exists()
     journal.append("job_event", {"jobid": "7", "state": "FAILED", "name": "n"})
-    assert len(json.loads(run("attention", "--json").stdout)) == 1
-    assert "last_id" in json.loads(run("attention", "--json").stdout)[0]
+    def queue():
+        return [i for i in json.loads(run("attention", "--json").stdout) if i["id"] != "collector"]
+
+    assert len(queue()) == 1 and "last_id" in queue()[0]
     assert run("attention", "ack", "7:FAILED", "-m", "checked").returncode == 0
-    assert json.loads(run("attention", "--json").stdout) == []
+    assert queue() == []
+
+
+def test_collector_silent_in_attention_cli_and_not_ackable(run, home):
+    r = run("attention", "--json")
+    [item] = json.loads(r.stdout)
+    assert item["id"] == "collector" and item["state"] == "COLLECTOR_SILENT" and item["open"]
+    assert "COLLECTOR_SILENT" in run("attention").stdout
+    r = run("attention", "ack", "collector", "-m", "x")
+    assert r.returncode == 2 and "cannot be acknowledged" in r.stderr
