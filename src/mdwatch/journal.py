@@ -27,13 +27,13 @@ class Journal:
                 / f"{self.host}-{os.getpid()}-{start}.ndjson")
 
     def append(self, kind: str, body: dict, id: str | None = None,
-               epoch: int | None = None) -> dict:
+               epoch: int | None = None, ts: str | None = None) -> dict:
         clash = RESERVED & body.keys()
         if clash:
             raise ValueError(f"reserved journal keys in body: {sorted(clash)}")
         record = {
             "id": id or uuid.uuid4().hex,
-            "ts": fsutil.iso(fsutil.now()),
+            "ts": ts or fsutil.iso(fsutil.now()),
             "kind": kind,
             "host": self.host,
             "collector_epoch": epoch,

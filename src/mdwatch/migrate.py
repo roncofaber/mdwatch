@@ -6,6 +6,7 @@ import shutil
 import sys
 import time
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 
 from . import fsutil, scheduler
@@ -66,6 +67,15 @@ def _copy_new(src: Path, dst: Path) -> int:
     return n
 
 
+def _event_ts(body: dict, src: Path) -> str:
+    ts = str(body.get("timestamp", ""))
+    try:
+        datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ")
+        return ts
+    except ValueError:
+        return fsutil.iso(int(src.stat().st_mtime))
+
+
 def _copy_events(cfg: Config, legacy_state: Path, report: list[str]) -> dict[str, dict[str, int]]:
     counts: dict[str, dict[str, int]] = {}
     journal = Journal(cfg.home, str(cfg.get("hostname")))
@@ -89,7 +99,7 @@ def _copy_events(cfg: Config, legacy_state: Path, report: list[str]) -> dict[str
             by_state = counts.setdefault(jobid, {})
             by_state[state] = by_state.get(state, 0) + 1
         journal.append("job_event", {k: v for k, v in body.items() if k not in RESERVED},
-                       id=f"legacy:{src.stem}", epoch=int(src.stat().st_mtime))
+                       id=f"legacy:{src.stem}", ts=_event_ts(body, src))
     report.append(f"events: {n} copied with their times and journaled")
     return counts
 
@@ -284,6 +294,10 @@ def cmd_migrate(cfg: Config, args) -> int:
                  else migrate(cfg, legacy_state, legacy_config, scheduler.self_path(), force))
     except MigrateError as e:
         sys.stderr.write(f"mdwatch: {e}\n")
+        return 1
+    except OSError as e:
+        sys.stderr.write(f"mdwatch migrate: failed: {e}; nothing was switched (the 0.x install is still active). "
+                         "Fix it and rerun, adding --force if collector/state.json exists.\n")
         return 1
     for line in lines:
         print(line)

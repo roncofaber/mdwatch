@@ -24,7 +24,8 @@ def sched(tmp_path, monkeypatch):
     state.mkdir()
     (bindir / "crontab").write_text(
         '#!/usr/bin/env bash\nf="$SCHED/cron"\n'
-        'if [[ "$1" == -l ]]; then [[ -f $f ]] && cat "$f"; exit $?; fi\n'
+        'if [[ "$1" == -l ]]; then [[ -e "$SCHED/flaky" ]] && { echo "boom" >&2; exit 1; }\n'
+        '[[ -f $f ]] && { cat "$f"; exit 0; }; echo "no crontab for x" >&2; exit 1; fi\n'
         '[[ -e "$SCHED/deny" ]] && exit 1\ncat > "$f"\n')
     (bindir / "systemctl").write_text(
         '#!/usr/bin/env bash\necho "$*" >> "$SCHED/systemctl.log"\n'
@@ -175,3 +176,28 @@ def test_install_is_idempotent_and_falls_back_to_systemd(cfg, sched, tmp_path, m
     assert f"ExecStart={tmp_path / 'bin-mdwatch'} watch" in unit.read_text()
     assert scheduler.active() == "systemd-timer"
     assert main(["remove"]) == 0 and not unit.exists() and scheduler.active() == "none"
+
+
+def test_same_second_legacy_events_keep_their_order(cfg, legacy, sched, tmp_path, newbin):
+    for state in ("STARTED", "TIMEOUT"):
+        (legacy / f"events/2026-01-01T020000Z_1105_{state}.json").write_text(json.dumps(
+            {"timestamp": "2026-01-01T02:00:00Z", "jobid": "1105", "name": "x", "state": state}))
+    go(cfg, legacy, tmp_path, newbin)
+    idx = open_index(cfg)
+    assert idx.latest_states()["1105"] == "TIMEOUT" and idx.latest_event("1105")["state"] == "TIMEOUT"
+    rec = idx.db.execute("select ts from records where id like 'legacy:%1105_STARTED'").fetchone()[0]
+    assert rec == "2026-01-01T02:00:00Z"
+    epochs = [json.loads(ln)["collector_epoch"] for f in (cfg.home / "journal").rglob("*.ndjson")
+              for ln in f.read_text().splitlines()]
+    assert set(epochs) == {None}
+
+
+def test_migrate_reports_an_os_error_and_a_flaky_crontab_is_not_overwritten(
+        cfg, legacy, sched, tmp_path, newbin, capsys, monkeypatch):
+    (sched / "cron").write_text("0 * * * * other\n")
+    (sched / "flaky").touch()
+    assert scheduler.install(cfg, newbin).startswith("systemd")
+    assert (sched / "cron").read_text() == "0 * * * * other\n"
+    monkeypatch.setattr(migrate_mod, "migrate", lambda *a, **k: (_ for _ in ()).throw(OSError(28, "No space left")))
+    assert main(["migrate", "--from", str(legacy)]) == 1
+    assert "nothing was switched" in capsys.readouterr().err

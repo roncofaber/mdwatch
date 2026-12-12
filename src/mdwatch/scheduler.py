@@ -36,7 +36,9 @@ def _run(cmd: list[str], stdin: str | None = None) -> subprocess.CompletedProces
 
 def _crontab() -> list[str] | None:
     r = _run(["crontab", "-l"])
-    return r.stdout.splitlines() if r and r.returncode == 0 else None
+    if r and r.returncode == 0:
+        return r.stdout.splitlines()
+    return [] if r and "no crontab for" in r.stderr else None
 
 
 def _unit_dir() -> Path:
@@ -71,7 +73,10 @@ def current_bin() -> str:
 
 
 def _install_cron(bin_path: Path) -> bool:
-    lines = [line for line in _crontab() or [] if MARK not in line]
+    current = _crontab()
+    if current is None:
+        return False
+    lines = [line for line in current if MARK not in line]
     lines.append(f"* * * * * {bin_path} watch {MARK}")
     r = _run(["crontab", "-"], "\n".join(lines) + "\n")
     return bool(r and r.returncode == 0)
