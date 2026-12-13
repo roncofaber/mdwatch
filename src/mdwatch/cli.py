@@ -67,7 +67,9 @@ Per-job options go in the job comment: sbatch --comment=mdwatch:stall=30,notify=
                          repeated every MDWATCH_PEND_REPEAT hours, MDWATCH_PEND_CHECK output added
   rate=STEPS_PER_S       SLOW (repeated every MDWATCH_SLOW_REPEAT hours while it lasts) when the job's
                          probe reports progress more than MDWATCH_RATE_DROP % slower
-  target[=STEP]          SHORT_OF_TARGET when the run is projected to stop before its target step
+  target[=STEP]          SHORT_OF_TARGET when the run is projected to stop before its target step; your
+                         pending jobs with the same workdir (the rest of a chain) count toward the time
+                         left, and MDWATCH_TARGET_MARGIN asks for that percent spare
   probe=NAME             progress probe for rate= and the terminal event (default lammps); see probes/
   lammps                 same as probe=lammps: LAMMPS load-imbalance figures in the terminal event
   any other key=value is passed to hooks in the "tags" field (e.g. agent=off)

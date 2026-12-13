@@ -331,6 +331,29 @@ check "SHORT_OF_TARGET only for the run that falls short" "$(events)" "620_SHORT
 f=$(ls "$MDWATCH_HOME"/events/*620_SHORT_OF_TARGET.json)
 check "SHORT_OF_TARGET carries the projection" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["target"], e["stop_after"], e["remaining_seconds"], int(e["projected_step"]) < 100000)' "$f")" "100000 3600 1800 True"
 
+# a chain: pending segments in the same workdir add their time to the projection
+setup
+mkdir -p "$T/c" "$T/d"
+tgtlog "$T/c/log.lammps" "run 6000 upto" 1000; tgtlog "$T/d/log.lammps" "run 6000 upto" 1000
+printf '%s\n' "622|RUNNING|chain|n1|30:00|4:00:00|$T/c|None||mdwatch:target" \
+    "623|PENDING|chain||0:00|4:00:00|$T/c|Dependency||mdwatch:target" \
+    "624|RUNNING|alone|n2|30:00|4:00:00|$T/d|None||mdwatch:target" > "$FAKE_DIR/squeue.txt"
+watch
+for step in 2000 3000; do
+    tick; tgtlog "$T/c/log.lammps" "run 6000 upto" $step; tgtlog "$T/d/log.lammps" "run 6000 upto" $step; watch
+done
+check "a pending segment of the chain covers the shortfall" "$(events)" "622_STARTED 623_SUBMITTED 624_SHORT_OF_TARGET 624_STARTED "
+setup
+mkdir -p "$T/c"
+tgtlog "$T/c/log.lammps" "run 6000 upto" 1000
+printf '%s\n' "622|RUNNING|chain|n1|30:00|4:00:00|$T/c|None||mdwatch:target" \
+    "623|PENDING|chain||0:00|4:00:00|$T/c|Dependency||mdwatch:target" > "$FAKE_DIR/squeue.txt"
+export MDWATCH_TARGET_MARGIN=30
+watch
+for step in 2000 3000; do tick; tgtlog "$T/c/log.lammps" "run 6000 upto" $step; watch; done
+unset MDWATCH_TARGET_MARGIN
+check "target_margin asks for spare time" "$(events)" "622_SHORT_OF_TARGET 622_STARTED 623_SUBMITTED "
+
 # probe=NAME: a user probe drives rate= and adds its keys to SLOW and terminal events
 setup
 mkdir -p "$T/w" "$MDWATCH_HOME/probes"
