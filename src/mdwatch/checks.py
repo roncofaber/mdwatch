@@ -37,6 +37,7 @@ class Ctx:
     held: lease.Lease | None = None
     checked: bool = False
     holds: dict[str, dict] = field(default_factory=dict)
+    queue: list[QueueRow] = field(default_factory=list)
 
     def new_job(self) -> None:
         self.checked = False

@@ -158,8 +158,15 @@ def check_rate(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
         if stop_after.isdecimal() and (left is None or int(stop_after) - e < left):
             left = int(stop_after) - e
         if left is not None and left > 0:
+            spares = [r for r in ctx.queue if r.state in ("PENDING", "CONFIGURING")
+                      and r.workdir == row.workdir and r.jobid != jobid]
+            seg = [to_seconds(r.limit) for r in spares]
+            if stop_after.isdecimal():
+                seg = [min(s, int(stop_after)) if s > 0 else int(stop_after) for s in seg]
+            left += sum(seg)
             projected = int(step + rate * left)
-            if projected >= int(target):
+            margin = int(cfg.get("target_margin"))
+            if rate * left >= (int(target) - step) * (100 + margin) / 100:
                 flags.discard("shortonce")
             elif "shortonce" not in flags:
                 flags.add("shortonce")
@@ -168,9 +175,11 @@ def check_rate(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
                 announce(ctx, jobid, js, row.name, "SHORT_OF_TARGET", {
                     **fields(("node", row.node), ("elapsed", row.elapsed), ("timelimit", row.limit),
                              ("step", step_s), ("rate", rate_s), ("projected_step", str(projected)),
-                             ("remaining_seconds", str(left)), ("needed_seconds", needed), ("log", log)),
+                             ("remaining_seconds", str(left)), ("needed_seconds", needed),
+                             ("pending_segments", str(len(spares))), ("log", log)),
                     "workdir": row.workdir, "tags": tags_str(tags)})
                 ctx.emit.notify(jobid, row.name, "SHORT_OF_TARGET",
-                                f"on {row.node}: will stop near step {projected} of {target} at {rate_s} steps/s", tags)
+                                f"on {row.node}: will stop near step {projected} of {target} at {rate_s} steps/s"
+                                f"{f' including {len(spares)} pending segments' if spares else ''}", tags)
                 flags.discard("shortonce")
                 flags.add("short")

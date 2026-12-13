@@ -271,7 +271,8 @@ def _guarded(ctx: Ctx, jobid: str, fn, *args) -> None:
 
 
 def _handle_queue(ctx: Ctx, seen: set[str]) -> None:
-    for row in squeue_rows(ctx.cfg):
+    ctx.queue = squeue_rows(ctx.cfg)
+    for row in ctx.queue:
         jobid = row.jobid
         if not jobid or "[" in jobid:
             continue

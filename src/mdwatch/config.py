@@ -38,6 +38,7 @@ SETTINGS: dict[str, tuple[type, object]] = {
     "slow_memory": (int, 14),
     "rate_warmup": (int, 10),
     "rate_window": (int, 20),
+    "target_margin": (int, 0),
     "keep_hours": (int, 48),
     "event_days": (int, 60),
     "slow_check": (str, ""),

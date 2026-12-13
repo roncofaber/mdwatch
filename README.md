@@ -62,7 +62,7 @@ The journal is the source of truth. A per-node SQLite index of it, kept under `/
 | `NEAR_TIMEOUT` | elapsed time passed `MDWATCH_WALLTIME_WARN` percent of the limit (default 90, per job `walltime_warn`) |
 | `STALLED` | running job produced no output for the stall window (opt-in, see below) |
 | `SLOW` | a `rate=` job's probe reported progress more than `MDWATCH_RATE_DROP` percent slower than expected (opt-in, see below); carries `node`, `rate`, `expected_rate`, `severe` (1 below `MDWATCH_RATE_SEVERE` percent of the expected rate, pushed at urgent priority), `repeat` (1 for a repeat), `suspect_nodes` (output of `MDWATCH_SLOW_CHECK`), `log` and the probe's own keys (`lammps_log` for LAMMPS); repeated every `MDWATCH_SLOW_REPEAT` hours while the job stays slow |
-| `SHORT_OF_TARGET` | a `target` job will stop before its target step: two measurements in a row project, at the measured rate, a final step below the target within the time left (walltime, or the probe's `stop_after` if sooner) (opt-in, see below); carries `step`, `target`, `rate`, `projected_step`, `remaining_seconds`, `needed_seconds` |
+| `SHORT_OF_TARGET` | a `target` job will stop before its target step: two measurements in a row project, at the measured rate, a final step below the target within the time left (walltime, or the probe's `stop_after` if sooner) (opt-in, see below); carries `step`, `target`, `rate`, `projected_step`, `remaining_seconds`, `needed_seconds`, `pending_segments`. The time left includes your pending jobs with the same workdir (the rest of a chain), each counted at its time limit or `stop_after` if sooner |
 | `FINISHED`, `FAILED`, `TIMEOUT`, `CANCELLED`, `OUT_OF_MEMORY`, `NODE_FAIL`, `PREEMPTED`, `BOOT_FAIL`, `DEADLINE` | terminal state from accounting |
 
 Terminal events of jobs with a probe also carry the keys of its `final` report (see [Probes](#probes)). For LAMMPS (jobs tagged `lammps`, or `rate=` without `probe=`) these are `lammps_log` and the load imbalance of its last "MPI task timing breakdown": `pair_varavg`, `kspace_varavg` (%varavg) and `max_over_avg` (largest max/avg time of the two). A slow or unhealthy node shows as high values.
@@ -110,7 +110,7 @@ sbatch --comment=mdwatch:stall=30,notify=high job.sh
 | `walltime_warn=PCT` / `walltime_warn=off` | NEAR_TIMEOUT at PCT percent of the limit, or never (e.g. for segments that stop themselves before the limit) |
 | `pend_warn=DUR` / `pend_warn=PCT%[:MIN[:MAX]]` / `pend_warn=off` | emit `PENDING_TOO_LONG` (again every `MDWATCH_PEND_REPEAT` hours while it stays pending) when the job has pended DUR (`N` or `Nh` hours, `Nm` minutes) or PCT percent of its time limit, clamped to MIN and MAX, since it became eligible; e.g. `pend_warn=25%:1h:12h`. Time spent waiting on a dependency (`Dependency`) or a `--begin` time (`BeginTime`) does not count. An invalid value disables the warning for that job and is listed by `mdwatch status`; `off` overrides `MDWATCH_PEND_WARN` |
 | `rate=STEPS_PER_S` | after `MDWATCH_RATE_WARMUP` minutes, measure the progress rate reported by the job's probe (default `lammps`: timesteps of the newest LAMMPS log under the workdir or `watch=` path) over `MDWATCH_RATE_WINDOW` minutes; emit `SLOW` if it is more than `MDWATCH_RATE_DROP` percent below STEPS_PER_S, again every `MDWATCH_SLOW_REPEAT` hours while it stays slow. Set it below the spread of healthy nodes |
-| `target` / `target=STEP` | emit `SHORT_OF_TARGET` once if the run will not reach its target step: the probe's `target` (LAMMPS: the last `run N [upto]`), or STEP. Needs no expected rate. Use it on runs that must finish in this job, not on intermediate segments of a chain |
+| `target` / `target=STEP` | emit `SHORT_OF_TARGET` once if the run will not reach its target step: the probe's `target` (LAMMPS: the last `run N [upto]`), or STEP. Needs no expected rate. On a chain, tag every segment: pending segments in the same workdir count toward the time left |
 | `probe=NAME` | progress probe for `rate=` and the terminal event (see [Probes](#probes)) |
 | `lammps` | same as `probe=lammps` without `rate=`: load-imbalance figures in the terminal event |
 | `notify=off` / `notify=high` | suppress, or always send at high priority |
@@ -174,6 +174,7 @@ MDWATCH_PROBE_TIMEOUT=20    # seconds a probe may run
 MDWATCH_CHECK_TIMEOUT=120   # seconds slow_check and pend_check may run
 MDWATCH_RATE_DROP=25        # SLOW when a rate= job is this percent below its expected rate
 MDWATCH_RATE_SEVERE=30      # below this percent of the expected rate, SLOW pushes at urgent priority
+MDWATCH_TARGET_MARGIN=0     # SHORT_OF_TARGET unless the time left covers the remaining steps with this percent spare
 MDWATCH_SLOW_REPEAT=3       # hours between repeated SLOW events while a job stays slow; 0 = once
 MDWATCH_SLOW_CHECK=         # command run with the job id on SLOW, e.g. a per-node health check; its output
                             # lines ("NODE WHY") go in the event as suspect_nodes and in the push
