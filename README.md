@@ -36,6 +36,7 @@ The journal is the source of truth. A per-node SQLite index of it, kept under `/
 | `mdwatch events [N]` | last N events, one line each |
 | `mdwatch show JOBID [LINES]` | the job's latest event, workdir, and the tail of its stdout/stderr |
 | `mdwatch wait JOBID... [--dir DIR]... [--timeout S] [--any\|--fail-fast] [--on EVENT,...]` | block until the jobs end; exit 0 if all finished, 1 otherwise, 124 on timeout. `--any` returns when the first job ends, `--fail-fast` when one ends other than FINISHED; the jobs still running are listed on stderr. `--dir DIR` adds your queued jobs whose workdir is DIR or below it, including jobs submitted while waiting. `--on SLOW,STALLED,PENDING_TOO_LONG` returns 3 when a watched job raises one of these events after the wait started; a watched job whose newest event is already one of them is reported on stderr (`already raised`) and not counted, use `--since EPOCH` to replay. A wait hands its unreported jobs to a newer installed version: it runs `"$MDWATCH_SELF" version` (default: the script itself) after each sleep and re-execs when the version differs |
+| `mdwatch config set KEY VALUE` | write a setting among the top-level settings of `config.toml`; an unknown key or a bad value exits 2 and writes nothing |
 | `mdwatch cancel JOBID... -m WHY` | record why, then `scancel`: the `CANCELLED` event carries `cancel_reason`, and `wait` reports `CANCELLED_EXPECTED`, which `--fail-fast` and the exit code do not count as a failure |
 | `mdwatch campaign add NAME DIR... [-m DESCRIPTION]` | register a campaign: a job belongs to it when its workdir is one of the DIRs (stored resolved and absolute) or below it, or its comment has `campaign=NAME` |
 | `mdwatch campaign list\|show NAME [--json]` | campaigns with job counts per phase (`PENDING`, `RUNNING`, or the terminal state); `show` lists the jobs |
@@ -145,12 +146,14 @@ Examples in `examples/`:
 
 ## Configuration
 
-`~/.mdwatch/config.toml`; every setting is optional. Keys are the `MDWATCH_` names in lower case (`ntfy_topic`, `walltime_warn`, ...), and an unknown key is an error:
+`~/.mdwatch/config.toml`; every setting is optional. Keys are the `MDWATCH_` names in lower case (`ntfy_topic`, `walltime_warn`, ...), and an unknown key is an error. Settings go before any table; `mdwatch config set KEY VALUE` writes one there and checks its value:
 
 ```toml
 ntfy_topic = "my-unguessable-topic"
 walltime_warn = 90
 ```
+
+A config error stops all watching: the collector then writes it to `warnings.log` and pushes it once at urgent priority.
 
 The table `[hook_env]` holds string values that are exported to every hook's environment, for example:
 

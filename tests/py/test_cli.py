@@ -61,3 +61,25 @@ def test_shim_skips_a_python_older_than_3_12(run, tmp_path, monkeypatch):
     old.chmod(0o755)
     monkeypatch.setenv("MDWATCH_PYTHON", str(old))
     assert run("version").stdout == f"mdwatch {__version__}\n"
+
+
+def test_config_set_writes_above_tables(run, home):
+    home.mkdir(parents=True)
+    (home / "config.toml").write_text('ntfy_topic = "t"\n\n[hook_env]\nA = "b"\n')
+    assert run("config", "set", "target_margin", "10").returncode == 0
+    assert run("config", "set", "target_margin", "12").returncode == 0
+    assert (home / "config.toml").read_text() == 'ntfy_topic = "t"\ntarget_margin = 12\n\n[hook_env]\nA = "b"\n'
+    assert run("config", "set", "target_margin", "x").returncode == 2
+    assert run("config", "set", "nosuch", "1").returncode == 2
+    assert "target_margin = 12" in (home / "config.toml").read_text()
+
+
+def test_watch_with_broken_config_warns_and_pushes_once(run, home, fake_slurm):
+    home.mkdir(parents=True)
+    (home / "config.toml").write_text('ntfy_topic = "t"\n[hook_env]\ntarget_margin = 10\n')
+    for _ in range(2):
+        r = run("watch")
+        assert r.returncode == 2 and "move it above [hook_env]" in r.stderr
+    assert (home / "logs" / "warnings.log").read_text().count("config error") == 1
+    pushes = (fake_slurm / "curl.log").read_text()
+    assert pushes.count("Priority: 5") == 1

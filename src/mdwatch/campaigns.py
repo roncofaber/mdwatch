@@ -1,4 +1,3 @@
-import json
 import os
 import re
 import sys
@@ -7,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import fsutil
+from .config import toml_str
 from .jobs import Job
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -38,15 +38,11 @@ def load_all(home: Path) -> list[Campaign]:
     return out
 
 
-def _quote(v: str) -> str:
-    return json.dumps(v, ensure_ascii=False).replace("\x7f", "\\u007f")
-
-
 def add(home: Path, name: str, dirs: list[str], description: str) -> Campaign:
     resolved = list(dict.fromkeys(str(Path(d).resolve()) for d in dirs))
     c = Campaign(name, resolved, description)
-    body = (f"description = {_quote(description)}\n"
-            f"dirs = [{', '.join(_quote(d) for d in resolved)}]\n")
+    body = (f"description = {toml_str(description)}\n"
+            f"dirs = [{', '.join(toml_str(d) for d in resolved)}]\n")
     fsutil.atomic_write(_root(home) / name / "campaign.toml", body)
     return c
 

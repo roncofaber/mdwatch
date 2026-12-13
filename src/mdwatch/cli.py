@@ -45,6 +45,8 @@ Usage:
   mdwatch top [--once] [--json]       one screen: collector health, open attention items, campaigns with
                                       job counts, excluded and suspect nodes (--once is the default)
   mdwatch status [--json]             configuration and scheduler state; --json prints one JSON object
+  mdwatch config set KEY VALUE        write a setting among the top-level settings of config.toml (before
+                                      [hook_env]); an unknown key or a bad value exits 2 and writes nothing
   mdwatch cancel JOBID... -m WHY      record why, then scancel: the CANCELLED event carries the reason and
                                       wait reports CANCELLED_EXPECTED, which does not count as a failure
   mdwatch status                      show watcher configuration
@@ -158,6 +160,49 @@ def cmd_remove(cfg, args: argparse.Namespace) -> int:
     return run(cfg, args)
 
 
+def cmd_config(cfg, args: argparse.Namespace) -> int:
+    from mdwatch.config import mdwatch_home, set_setting
+
+    rest = list(args.args)
+    if len(rest) != 3 or rest[0] != "set":
+        sys.stderr.write("usage: mdwatch config set KEY VALUE\n")
+        return 2
+    try:
+        set_setting(mdwatch_home(), rest[1], rest[2])
+    except ConfigError as e:
+        sys.stderr.write(f"mdwatch: {e}\n")
+        return 2
+    return 0
+
+
+def _config_alarm(err: ConfigError) -> None:
+    import os
+    import subprocess
+    import tomllib
+
+    from mdwatch.config import mdwatch_home
+    from mdwatch.warnlog import warn_at
+
+    home = mdwatch_home()
+    text = f"config error, nothing is watched until it is fixed: {err}"
+    if not warn_at(home, text):
+        return
+    topic, url = os.environ.get("MDWATCH_NTFY_TOPIC", ""), os.environ.get("MDWATCH_NTFY_URL", "")
+    try:
+        data = tomllib.loads((home / "config.toml").read_text())
+        topic = topic or str(data.get("ntfy_topic", ""))
+        url = url or str(data.get("ntfy_url", ""))
+    except (OSError, tomllib.TOMLDecodeError):
+        pass
+    if topic:
+        try:
+            subprocess.run(["curl", "-s", "-m", "10", "-H", "Title: mdwatch: config error", "-H", "Priority: 5",
+                            "--data-binary", text, f"{url or 'https://ntfy.sh'}/{topic}"],
+                           stdout=subprocess.DEVNULL, check=False)
+        except OSError:
+            pass
+
+
 def cmd_daemon(cfg, args: argparse.Namespace) -> int:
     from mdwatch.scheduler import cmd_daemon as run
 
@@ -178,10 +223,11 @@ COMMANDS = {
     "watch": cmd_watch,
     "wait": cmd_wait,
     "cancel": cmd_cancel,
+    "config": cmd_config,
     "version": cmd_version,
     "help": cmd_help,
 }
-NO_CONFIG = {"version", "help", "remove"}
+NO_CONFIG = {"version", "help", "remove", "config"}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -203,6 +249,8 @@ def main(argv: list[str] | None = None) -> int:
             cfg = load_config()
         except ConfigError as e:
             sys.stderr.write(f"mdwatch: {e}\n")
+            if name == "watch":
+                _config_alarm(e)
             return 2
     try:
         return command(cfg, argparse.Namespace(args=rest))
