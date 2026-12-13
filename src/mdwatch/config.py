@@ -1,11 +1,15 @@
 import getpass
 import hashlib
+import json
 import os
+import re
 import socket
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+
+from . import fsutil
 
 TERMINAL_EVENTS = (
     "FINISHED FAILED TIMEOUT CANCELLED OUT_OF_MEMORY OUT_OF_TIME NODE_FAIL PREEMPTED BOOT_FAIL DEADLINE"
@@ -93,6 +97,44 @@ def _coerce(key: str, raw: object, file: object) -> object:
     return value
 
 
+def toml_str(v: str) -> str:
+    return json.dumps(v, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
+def mdwatch_home(environ: Mapping[str, str] = os.environ) -> Path:
+    return Path(environ.get("MDWATCH_HOME") or Path(environ.get("HOME") or Path.home()) / ".mdwatch")
+
+
+def set_setting(home: Path, key: str, raw: str) -> None:
+    """Write KEY = VALUE among the top-level settings of config.toml, before any table."""
+    if key not in SETTINGS:
+        raise ConfigError("mdwatch config", f"unknown setting: {key}")
+    value = _coerce(key, raw, "mdwatch config")
+    if key in _POSITIVE and value <= 0:
+        raise ConfigError("mdwatch config", f"{key}: must be greater than 0, got {raw!r}")
+    line = f"{key} = {toml_str(value) if isinstance(value, str) else value}"
+    path = home / "config.toml"
+    try:
+        lines = path.read_text().splitlines()
+    except FileNotFoundError:
+        lines = []
+    top = next((i for i, ln in enumerate(lines) if ln.lstrip().startswith("[")), len(lines))
+    found = [i for i in range(top) if re.match(rf"\s*{re.escape(key)}\s*=", lines[i])]
+    if found:
+        lines[found[0]] = line
+    else:
+        at = top
+        while at > 0 and not lines[at - 1].strip():
+            at -= 1
+        lines.insert(at, line)
+    text = "\n".join(lines) + "\n"
+    try:
+        tomllib.loads(text)
+    except tomllib.TOMLDecodeError as e:
+        raise ConfigError(path, f"not written, the result would not parse: {e}") from None
+    fsutil.atomic_write(path, text)
+
+
 def _read_toml(path: Path) -> dict[str, object]:
     try:
         with path.open("rb") as f:
@@ -109,7 +151,9 @@ def _hook_env(data: dict[str, object], path: Path) -> dict[str, str]:
         raise ConfigError(path, f"hook_env: expected a table, got {table!r}")
     for key, value in table.items():
         if not isinstance(value, str):
-            raise ConfigError(path, f"hook_env.{key}: expected str, got {value!r}")
+            hint = (f"; {key} is a setting: move it above [hook_env], or run mdwatch config set {key} VALUE"
+                    if key in SETTINGS else "")
+            raise ConfigError(path, f"hook_env.{key}: expected str, got {value!r}{hint}")
     return dict(table)
 
 
@@ -125,8 +169,7 @@ def _scalars(data: dict[str, object], path: Path) -> dict[str, object]:
 
 
 def load_config(environ: Mapping[str, str] = os.environ) -> Config:
-    user_home = Path(environ.get("HOME") or Path.home())
-    home = Path(environ.get("MDWATCH_HOME") or user_home / ".mdwatch")
+    home = mdwatch_home(environ)
     toml_path = home / "config.toml"
 
     layers: list[tuple[str, object, dict[str, object]]] = []
