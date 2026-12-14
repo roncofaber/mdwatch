@@ -48,8 +48,9 @@ Usage:
   mdwatch hardware [--json]           node groups per partition (cores, sockets, memory, features, GRES)
                                       from scontrol, with the CPU model where probed; saved to
                                       hardware.json, refreshed by every run
-  mdwatch hardware --probe PART...    submit one lscpu job per node group of these partitions (with
-                                      MDWATCH_SUBMIT_CMD); a later run reads the CPU models
+  mdwatch hardware --probe PART...    submit lscpu jobs on MDWATCH_HARDWARE_PROBE_NODES nodes spread over
+                                      each node group of these partitions (with MDWATCH_SUBMIT_CMD); a
+                                      later run reads the CPU models
   mdwatch status [--json]             configuration and scheduler state; --json prints one JSON object
   mdwatch config set KEY VALUE        write a setting among the top-level settings of config.toml (before
                                       [hook_env]); an unknown key or a bad value exits 2 and writes nothing
