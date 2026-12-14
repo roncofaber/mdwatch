@@ -22,7 +22,7 @@ SETTINGS: dict[str, tuple[type, object]] = {
     "ntfy_url": (str, "https://ntfy.sh"),
     "ntfy_states": (str, (
         "STARTED REQUEUED PENDING_TOO_LONG DEPENDENCY_NEVER_SATISFIED NEAR_TIMEOUT "
-        f"STALLED SLOW SHORT_OF_TARGET HOST_DOWN HOST_BACK {TERMINAL_EVENTS}"
+        f"STALLED SLOW SHORT_OF_TARGET HOST_DOWN HOST_BACK CLUSTER_SLOW CLUSTER_RECOVERED {TERMINAL_EVENTS}"
     )),
     "pend_warn": (str, ""),
     "pend_repeat": (float, 3.0),
@@ -43,6 +43,10 @@ SETTINGS: dict[str, tuple[type, object]] = {
     "rate_warmup": (int, 10),
     "rate_window": (int, 20),
     "target_margin": (int, 0),
+    "rate_baseline": (int, 3),
+    "cluster_slow_jobs": (int, 3),
+    "cluster_slow_partitions": (int, 2),
+    "cluster_drop": (int, 15),
     "keep_hours": (int, 48),
     "event_days": (int, 60),
     "slow_check": (str, ""),

@@ -299,6 +299,23 @@ printf '%s\n' "605|RUNNING|again|n2,n1|1:00|4:00:00|$T/w|None||(null)" "606|RUNN
 watch
 check "a job starting on a SLOW job's nodes is flagged" "$(python3 -c 'import json,sys; print([json.load(open(f)).get("slow_nodes_of", "") for f in sys.argv[1:]])' "$MDWATCH_HOME"/events/*_60[56]_STARTED.json)" "['600', '']"
 
+# CLUSTER_SLOW: rated jobs on several partitions dropping below their workdir baseline at once; their SLOWs are not node evidence
+setup
+conf ntfy_topic t; conf rate_baseline 1
+mkdir -p "$T/a" "$T/b" "$T/c"
+for d in a b c; do lmplog "$T/$d/log.lammps" 1000; done
+printf '%s\n' "640|RUNNING|a|n1|30:00|4:00:00|$T/a|None||mdwatch:rate=25|etna" \
+    "641|RUNNING|b|n2|30:00|4:00:00|$T/b|None||mdwatch:rate=10|lr6" \
+    "642|RUNNING|c|n3|30:00|4:00:00|$T/c|None||mdwatch:rate=10|etna" > "$FAKE_DIR/squeue.txt"
+watch; tick
+for d in a b c; do lmplog "$T/$d/log.lammps" 31000; done; watch; tick
+for d in a b c; do lmplog "$T/$d/log.lammps" 52000; done; watch
+check "CLUSTER_SLOW opens one attention item and pushes" "$("$MDWATCH" attention | grep -c 'cluster:CLUSTER_SLOW') $(grep -c 'jobs on 2 partitions run more than 15% below' "$FAKE_DIR/curl.log") $(events)" \
+    "1 1 640_SLOW 640_STARTED 641_STARTED 642_STARTED "
+check "a SLOW during CLUSTER_SLOW names no node suspect" "$("$MDWATCH" nodes --json | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["suspects"]))')" "0"
+tick; for d in a b c; do lmplog "$T/$d/log.lammps" 82000; done; watch
+check "CLUSTER_RECOVERED closes the item" "$("$MDWATCH" attention | grep -c 'cluster:CLUSTER_SLOW') $(grep -c 'Title: mdwatch: CLUSTER_RECOVERED' "$FAKE_DIR/curl.log")" "0 1"
+
 # a log larger than a pipe buffer must not abort the pass with SIGPIPE
 setup
 mkdir -p "$T/w"

@@ -9,7 +9,9 @@ from .journal import Journal
 PROBLEMS = frozenset({
     "FAILED", "TIMEOUT", "OUT_OF_MEMORY", "NODE_FAIL", "SLOW", "STALLED", "PENDING_TOO_LONG",
     "DEPENDENCY_NEVER_SATISFIED", "BOOT_FAIL", "DEADLINE", "SHORT_OF_TARGET", "HOST_DOWN", "PREEMPTED",
+    "CLUSTER_SLOW",
 })
+_HOST_ENDS = {"HOST_DOWN": "HOST_BACK", "CLUSTER_SLOW": "CLUSTER_RECOVERED"}
 _ENDS_ON_TERMINAL = frozenset({
     "SLOW", "STALLED", "SHORT_OF_TARGET", "PENDING_TOO_LONG", "DEPENDENCY_NEVER_SATISFIED",
 })
@@ -86,17 +88,17 @@ def items(events: list[dict], acks: list[dict], now: int, timeout_min: int, days
     for h in host_events:
         hosts.setdefault(str(h["host_name"]), []).append(h)
     for name, hevs in hosts.items():
-        downs = [e for e in hevs if e.get("state") == "HOST_DOWN"]
-        if not downs:
-            continue
-        item_id = f"host:{name}:HOST_DOWN"
-        closed_by = _closing_ack(acks, item_id, downs, pos)
-        if closed_by is None and any(
-                e.get("state") == "HOST_BACK" and pos[str(e["id"])] > pos[str(downs[-1]["id"])]
-                for e in hevs):
-            closed_by = {"event": "HOST_BACK"}
-        out.append(_item(item_id, None, "HOST_DOWN", downs, name, "", closed_by, acks,
-                         now, timeout_min, pos))
+        for state, end in _HOST_ENDS.items():
+            downs = [e for e in hevs if e.get("state") == state]
+            if not downs:
+                continue
+            item_id = f"cluster:{state}" if state == "CLUSTER_SLOW" else f"host:{name}:{state}"
+            closed_by = _closing_ack(acks, item_id, downs, pos)
+            if closed_by is None and any(
+                    e.get("state") == end and pos[str(e["id"])] > pos[str(downs[-1]["id"])] for e in hevs):
+                closed_by = {"event": end}
+            out.append(_item(item_id, None, state, downs, str(downs[-1].get("jobs", name)) if state ==
+                             "CLUSTER_SLOW" else name, "", closed_by, acks, now, timeout_min, pos))
 
     horizon = now - days * 86400
     out = [i for i in out if epoch(i["last_ts"], now) >= horizon]
@@ -156,7 +158,7 @@ def held(index, now: int) -> dict[str, dict]:
     for a in index.records("ack"):
         until, item = a.get("until"), str(a.get("item", ""))
         jobid, _, state = item.rpartition(":")
-        if until is None or not jobid or item.startswith("host:"):
+        if until is None or not jobid or item.startswith(("host:", "cluster:")):
             continue
         evs = index.records("job_event", jobid=jobid)
         ids = [str(e["id"]) for e in evs]
