@@ -105,7 +105,7 @@ def test_expand_nodes_and_scancel(fake):
 
 NODES = """\
 NodeName=a1 CoresPerSocket=20 CPUTot=40 AvailableFeatures=etna,etna_c40 Gres=(null) OS=Linux 4.18 #1 SMP RealMemory=96205 Sockets=2 State=IDLE ThreadsPerCore=1 Partitions=etna_c40
-NodeName=a2 CoresPerSocket=20 CPUTot=40 AvailableFeatures=etna,etna_c40 Gres=(null) RealMemory=96300 Sockets=2 State=ALLOCATED ThreadsPerCore=1 Partitions=etna_c40
+NodeName=a2.etna0 CoresPerSocket=20 CPUTot=40 AvailableFeatures=etna,etna_c40 Gres=(null) RealMemory=96300 Sockets=2 State=ALLOCATED ThreadsPerCore=1 Partitions=etna_c40
 NodeName=b1 CoresPerSocket=16 CPUTot=32 AvailableFeatures=etna_bigmem Gres=(null) RealMemory=95266 Sockets=2 State=DOWN+DRAIN ThreadsPerCore=1 Partitions=etna_bigmem
 """
 
@@ -117,7 +117,7 @@ def test_groups_nodes_and_reads_probed_models(tmp_path):
     groups = hardware.group(hardware.parse_nodes(NODES), hardware.read_models(home))
     assert [(g["partition"], g["nodes"], g["cpus"], g["mem_gb"], g["models"]) for g in groups] == [
         ("etna_bigmem", ["b1"], 32, 96, []),
-        ("etna_c40", ["a1", "a2"], 40, 96, ["Intel(R) Xeon(R) Gold 6230 CPU"]),
+        ("etna_c40", ["a1", "a2.etna0"], 40, 96, ["Intel(R) Xeon(R) Gold 6230 CPU"]),
     ]
 
 
@@ -127,7 +127,7 @@ def test_probe_submits_pinned_jobs_spread_over_each_up_group(fake, capsys):
     make("sbatch", "echo 501")
     assert hardware.cmd_hardware(cfg, Namespace(args=["--probe", "etna_c40", "etna_bigmem"])) == 0
     calls = [ln for ln in log.read_text().splitlines() if ln.startswith("sbatch")]
-    assert [c.split(" -w ")[1].split()[0] for c in calls] == ["a1", "a2"] and "-p etna_c40 " in calls[0]
+    assert [c.split(" -w ")[1].split()[0] for c in calls] == ["a1", "a2.etna0"] and "-p etna_c40 " in calls[0]
     assert "--comment=mdwatch:off" in calls[0]
     assert "etna_bigmem: no node" in capsys.readouterr().out
     assert (cfg.home / "hardware.json").exists()
