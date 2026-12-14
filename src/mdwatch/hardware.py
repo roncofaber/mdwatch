@@ -40,7 +40,7 @@ def group(nodes: list[dict], models: dict[str, str]) -> list[dict]:
         key = tuple(n[k] for k in _KEYS)
         g = groups.setdefault(key, {**{k: n[k] for k in _KEYS}, "nodes": [], "models": []})
         g["nodes"].append(n["node"])
-        m = models.get(n["node"])
+        m = models.get(n["node"]) or models.get(n["node"].split(".")[0])
         if m and m not in g["models"]:
             g["models"].append(m)
     return sorted(groups.values(), key=lambda g: (g["partition"], -len(g["nodes"])))
