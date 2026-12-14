@@ -95,7 +95,7 @@ def check_cluster(ctx: Ctx) -> None:
     drop = int(cfg.get("cluster_drop"))
     slow: list[tuple[str, str, float, float]] = []
     for row in ctx.queue:
-        js, b = st.jobs.get(row.jobid), st.baselines.get(row.workdir)
+        js, b = st.jobs.get(row.jobid), st.baselines.get(f"{row.workdir}|{row.partition}")
         if js is None or js.state != "RUNNING" or js.last_rate is None or js.last_rate[1] < fresh \
                 or b is None or len(b["rates"]) < int(cfg.get("rate_baseline")):
             continue
@@ -163,7 +163,7 @@ def check_rate(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
     rate_s = f"{rate:.2f}"
     js.last_rate = (rate, now)
     if row.workdir:
-        b = ctx.st.baselines.setdefault(row.workdir, {"rates": [], "seen": now})
+        b = ctx.st.baselines.setdefault(f"{row.workdir}|{row.partition}", {"rates": [], "seen": now})
         b["seen"] = now
         if len(b["rates"]) < int(cfg.get("rate_baseline")):
             b["rates"].append(rate)

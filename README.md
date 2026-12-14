@@ -63,7 +63,8 @@ The journal is the source of truth. A per-node SQLite index of it, kept under `/
 | `NEAR_TIMEOUT` | elapsed time passed `MDWATCH_WALLTIME_WARN` percent of the limit (default 90, per job `walltime_warn`) |
 | `STALLED` | running job produced no output for the stall window (opt-in, see below) |
 | `SLOW` | a `rate=` job's probe reported progress more than `MDWATCH_RATE_DROP` percent slower than expected (opt-in, see below); carries `node`, `rate`, `expected_rate`, `severe` (1 below `MDWATCH_RATE_SEVERE` percent of the expected rate, pushed at urgent priority), `repeat` (1 for a repeat), `suspect_nodes` (output of `MDWATCH_SLOW_CHECK`), `log` and the probe's own keys (`lammps_log` for LAMMPS); repeated every `MDWATCH_SLOW_REPEAT` hours while the job stays slow |
-| `CLUSTER_SLOW`, `CLUSTER_RECOVERED` | journaled as `host_event` records with `host_name` `cluster`, and pushed: at least `MDWATCH_CLUSTER_SLOW_JOBS` running `rate=` or `target` jobs on at least `MDWATCH_CLUSTER_SLOW_PARTITIONS` partitions measured more than `MDWATCH_CLUSTER_DROP` percent below their workdir's baseline in the same window, and when that no longer holds; `CLUSTER_SLOW` carries `jobs`, `partitions`, `drop` and `rates` (`JOBID (PARTITION) NOW/BASELINE`). The baseline is the median of the first `MDWATCH_RATE_BASELINE` rate measurements in the workdir, so a chain's segments share it. `SLOW` events carry `cluster_slow` (1 during a spell) |
+| `MOVE_PLANNED`, `JOB_MOVED`, `MOVE_DID_NOT_START` | from `move=` and `MDWATCH_PEND_MOVE` (see below): a dry-run plan (journaled, not pushed), a move done, and a moved job still pending at the next try; they carry `from`, `to` and `idle` (`moved_minutes` and `reason` for `MOVE_DID_NOT_START`) |
+| `CLUSTER_SLOW`, `CLUSTER_RECOVERED` | journaled as `host_event` records with `host_name` `cluster`, and pushed: at least `MDWATCH_CLUSTER_SLOW_JOBS` running `rate=` or `target` jobs on at least `MDWATCH_CLUSTER_SLOW_PARTITIONS` partitions measured more than `MDWATCH_CLUSTER_DROP` percent below their workdir's baseline in the same window, and when that no longer holds; `CLUSTER_SLOW` carries `jobs`, `partitions`, `drop` and `rates` (`JOBID (PARTITION) NOW/BASELINE`). The baseline is the median of the first `MDWATCH_RATE_BASELINE` rate measurements in the workdir on that partition, so a chain's segments share it. `SLOW` events carry `cluster_slow` (1 during a spell) |
 | `SHORT_OF_TARGET` | a `target` job will stop before its target step: two measurements in a row project, at the measured rate, a final step below the target within the time left (walltime, or the probe's `stop_after` if sooner) (opt-in, see below); carries `step`, `target`, `rate`, `projected_step`, `remaining_seconds`, `needed_seconds`, `pending_segments`. The time left includes your pending jobs with the same workdir (the rest of a chain), each counted at its time limit or `stop_after` if sooner |
 | `FINISHED`, `FAILED`, `TIMEOUT`, `CANCELLED`, `OUT_OF_MEMORY`, `NODE_FAIL`, `PREEMPTED`, `BOOT_FAIL`, `DEADLINE` | terminal state from accounting |
 
@@ -111,6 +112,7 @@ sbatch --comment=mdwatch:stall=30,notify=high job.sh
 | `watch=PATH` | also count changes under PATH as activity |
 | `walltime_warn=PCT` / `walltime_warn=off` | NEAR_TIMEOUT at PCT percent of the limit, or never (e.g. for segments that stop themselves before the limit) |
 | `pend_warn=DUR` / `pend_warn=PCT%[:MIN[:MAX]]` / `pend_warn=off` | emit `PENDING_TOO_LONG` (again every `MDWATCH_PEND_REPEAT` hours while it stays pending) when the job has pended DUR (`N` or `Nh` hours, `Nm` minutes) or PCT percent of its time limit, clamped to MIN and MAX, since it became eligible; e.g. `pend_warn=25%:1h:12h`. Time spent waiting on a dependency (`Dependency`) or a `--begin` time (`BeginTime`) does not count. An invalid value disables the warning for that job and is listed by `mdwatch status`; `off` overrides `MDWATCH_PEND_WARN` |
+| `move=PART:PART...` | while the job pends on `Resources` or `Priority`, after `MDWATCH_PEND_MOVE_AFTER` minutes and then every `MDWATCH_PEND_MOVE_EVERY` minutes, run `MDWATCH_PEND_MOVE JOBID PART:PART...`; a `moved JOBID from OLD to NEW (idle=N)` line gives `JOB_MOVED`, a `would move ...` line (a dry run) gives `MOVE_PLANNED` once per target; `off` disables it |
 | `rate=STEPS_PER_S` | after `MDWATCH_RATE_WARMUP` minutes, measure the progress rate reported by the job's probe (default `lammps`: timesteps of the newest LAMMPS log under the workdir or `watch=` path) over `MDWATCH_RATE_WINDOW` minutes; emit `SLOW` if it is more than `MDWATCH_RATE_DROP` percent below STEPS_PER_S, again every `MDWATCH_SLOW_REPEAT` hours while it stays slow. Set it below the spread of healthy nodes |
 | `target` / `target=STEP` | emit `SHORT_OF_TARGET` once if the run will not reach its target step: the probe's `target` (LAMMPS: the last `run N [upto]`), or STEP. Needs no expected rate. On a chain, tag every segment: pending segments in the same workdir count toward the time left |
 | `probe=NAME` | progress probe for `rate=` and the terminal event (see [Probes](#probes)) |
@@ -170,7 +172,7 @@ Environment variables `MDWATCH_*` override `config.toml`. The settings below are
 MDWATCH_CLUSTERS=           # squeue/sacct -M value; empty = local cluster
 MDWATCH_NTFY_TOPIC=         # enables pushes; choose an unguessable topic name
 MDWATCH_NTFY_URL=https://ntfy.sh
-MDWATCH_NTFY_STATES="STARTED REQUEUED PENDING_TOO_LONG DEPENDENCY_NEVER_SATISFIED NEAR_TIMEOUT STALLED SLOW SHORT_OF_TARGET HOST_DOWN HOST_BACK CLUSTER_SLOW CLUSTER_RECOVERED FINISHED FAILED TIMEOUT ..."
+MDWATCH_NTFY_STATES="STARTED REQUEUED PENDING_TOO_LONG DEPENDENCY_NEVER_SATISFIED NEAR_TIMEOUT STALLED SLOW SHORT_OF_TARGET HOST_DOWN HOST_BACK CLUSTER_SLOW CLUSTER_RECOVERED JOB_MOVED MOVE_DID_NOT_START FINISHED FAILED TIMEOUT ..."
 MDWATCH_WALLTIME_WARN=90    # percent of the time limit for NEAR_TIMEOUT
 MDWATCH_PEND_WARN=          # default pend_warn for every job, e.g. 25%:1h:12h; empty = only tagged jobs
 MDWATCH_PROBES_DIR=         # extra probes directory, searched before the shipped ones
@@ -189,6 +191,9 @@ MDWATCH_SLOW_CHECK=         # command run with the job id on SLOW, e.g. a per-no
 MDWATCH_PEND_REPEAT=3       # hours between repeated PENDING_TOO_LONG events while a job stays pending; 0 = once
 MDWATCH_PEND_CHECK=         # command run with the job id on PENDING_TOO_LONG, e.g. where the job could start; its
                             # first 20 output lines go in the event as pend_check and in the push
+MDWATCH_PEND_MOVE=          # command run as CMD JOBID PARTS for move= jobs, e.g. "lrc-pend-check --move -n" (dry run)
+MDWATCH_PEND_MOVE_AFTER=10  # minutes a job pends on Resources or Priority before the first try
+MDWATCH_PEND_MOVE_EVERY=15  # minutes between tries for one job
 MDWATCH_SLOW_MEMORY=14      # days a SLOW job's node set is remembered for slow_nodes_of
 MDWATCH_RATE_WARMUP=10      # minutes of running before the rate is measured
 MDWATCH_RATE_WINDOW=20      # minutes per rate measurement

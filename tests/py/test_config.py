@@ -81,7 +81,8 @@ def test_broken_toml_does_not_block_version(run, tmp_path, monkeypatch, capsys):
 def test_ntfy_states_default_matches_documented_list(home, tmp_path):
     assert load_config(env(home, tmp_path)).get("ntfy_states") == (
         "STARTED REQUEUED PENDING_TOO_LONG DEPENDENCY_NEVER_SATISFIED NEAR_TIMEOUT STALLED SLOW "
-        "SHORT_OF_TARGET HOST_DOWN HOST_BACK CLUSTER_SLOW CLUSTER_RECOVERED FINISHED FAILED TIMEOUT "
+        "SHORT_OF_TARGET HOST_DOWN HOST_BACK CLUSTER_SLOW CLUSTER_RECOVERED JOB_MOVED MOVE_DID_NOT_START FINISHED FAILED "
+        "TIMEOUT "
         "CANCELLED OUT_OF_MEMORY "
         "OUT_OF_TIME NODE_FAIL PREEMPTED BOOT_FAIL DEADLINE"
     )

@@ -14,6 +14,7 @@ from .checks import (
     LeaseLost,
     _submit_epoch,
     announce,
+    check_move,
     check_pending,
     check_running,
 )
@@ -58,6 +59,9 @@ class JobState:
     paths: tuple[str, str] | None = None
     counts: dict[str, int] = field(default_factory=dict)
     last_rate: tuple[float, int] | None = None
+    move_since: int | None = None
+    move_at: int | None = None
+    moved: tuple[str, str, int] | None = None
 
 
 @dataclass
@@ -89,6 +93,9 @@ def _from_json(data: dict) -> CollectorState:
             paths=None if paths is None else (str(paths[0]), str(paths[1])),
             counts={str(k): int(v) for k, v in j.get("counts", {}).items()},
             last_rate=None if j.get("last_rate") is None else (float(j["last_rate"][0]), int(j["last_rate"][1])),
+            move_since=None if j.get("move_since") is None else int(j["move_since"]),
+            move_at=None if j.get("move_at") is None else int(j["move_at"]),
+            moved=None if j.get("moved") is None else (str(j["moved"][0]), str(j["moved"][1]), int(j["moved"][2])),
         )
     return CollectorState(
         jobs=jobs,
@@ -169,6 +176,7 @@ def save_state(home: Path, st: CollectorState) -> None:
                 "pend_since": j.pend_since, "rate": j.rate, "slow_at": j.slow_at,
                 "pend_at": j.pend_at,
                 "paths": j.paths, "counts": j.counts, "last_rate": j.last_rate,
+                "move_since": j.move_since, "move_at": j.move_at, "moved": j.moved,
             }
             for jid, j in st.jobs.items()
         },
@@ -314,6 +322,7 @@ def _queue_job(ctx: Ctx, row) -> None:
         state = "PENDING"
         js.state = state
         check_pending(ctx, row, js, prev)
+        check_move(ctx, row, js)
     elif state in RUNNING_STATES:
         if not prev or prev == "PENDING":
             before = slow_nodes_before(st, jobid, row.node, now, int(cfg.get("slow_memory")))

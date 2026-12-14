@@ -22,11 +22,15 @@ SETTINGS: dict[str, tuple[type, object]] = {
     "ntfy_url": (str, "https://ntfy.sh"),
     "ntfy_states": (str, (
         "STARTED REQUEUED PENDING_TOO_LONG DEPENDENCY_NEVER_SATISFIED NEAR_TIMEOUT "
-        f"STALLED SLOW SHORT_OF_TARGET HOST_DOWN HOST_BACK CLUSTER_SLOW CLUSTER_RECOVERED {TERMINAL_EVENTS}"
+        f"STALLED SLOW SHORT_OF_TARGET HOST_DOWN HOST_BACK CLUSTER_SLOW CLUSTER_RECOVERED JOB_MOVED MOVE_DID_NOT_START "
+        f"{TERMINAL_EVENTS}"
     )),
     "pend_warn": (str, ""),
     "pend_repeat": (float, 3.0),
     "pend_check": (str, ""),
+    "pend_move": (str, ""),
+    "pend_move_after": (int, 10),
+    "pend_move_every": (int, 15),
     "host_stale": (int, 15),
     "hostname": (str, lambda: socket.gethostname().split(".")[0]),
     "probes_dir": (str, ""),
