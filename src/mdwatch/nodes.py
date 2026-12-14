@@ -52,7 +52,7 @@ def _rated(e: dict) -> bool:
 
 
 def _healthy_job(node: str, after: int, events: list[dict], by_job: dict[str, list[tuple[int, dict]]],
-                 now: int, window: int | None) -> tuple[str, int] | None:
+                 now: int, window: int | None) -> tuple[str, int, str] | None:
     for jobid, evs in by_job.items():
         start = next(((n, e) for n, e in evs if e.get("state") == "STARTED"), None)
         if start is None or start[0] <= after or node not in _names(start[1]) or not _rated(start[1]):
@@ -61,11 +61,19 @@ def _healthy_job(node: str, after: int, events: list[dict], by_job: dict[str, li
             continue
         finished = next((e for _, e in evs if e.get("state") == "FINISHED"), None)
         if finished is not None:
-            return jobid, int(epoch(str(finished.get("ts", "")), now))
+            ts = int(epoch(str(finished.get("ts", "")), now))
+            want = parse_tags(start[1].get("tags")).get("rate", "")
+            try:
+                got, need = float(finished["steps_per_s"]), float(want)
+            except (KeyError, TypeError, ValueError):
+                return jobid, ts, f"job {jobid} ended without a SLOW event"
+            if got >= need:
+                return jobid, ts, f"job {jobid} ran at {got:g} steps/s (rate={want})"
+            continue
         if window is not None and not any(e.get("state") in TERMINAL for _, e in evs):
             ready = epoch(str(start[1].get("ts", "")), now) + window * 60
             if now > ready:
-                return jobid, int(ready)
+                return jobid, int(ready), f"job {jobid} ran {window} min without a SLOW event"
     return None
 
 
@@ -130,7 +138,7 @@ def analyze(events: list[dict], excluded: set[str], now: int, days: int,
             continue
         proof = _healthy_job(node, evidence[-1][0], events, by_job, now, window)
         if proof is not None:
-            cleared.append({"node": node, "by": "auto", "why": f"job {proof[0]} ran at full rate",
+            cleared.append({"node": node, "by": "auto", "why": proof[2],
                             "ts": fsutil.iso(proof[1])})
             continue
         live.append(s)

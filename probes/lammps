@@ -4,6 +4,7 @@
 #             target=N      final step of the last "run N [upto]" (start step + N without upto)
 #             stop_after=S  seconds after which "timer timeout" stops the run
 #   final:    lammps_log=PATH pair_varavg= kspace_varavg= max_over_avg=   (last MPI timing breakdown)
+#             steps_per_s=   (timesteps/s of the last Performance line)
 #             for a job that did not finish: lammps_error= (the log's ERROR line, or why there is none),
 #             lammps_last_thermo= (step, temperature, bond energy and pressure of the last thermo output)
 set -uo pipefail
@@ -58,13 +59,17 @@ run_target() {
 
 imbalance() {
     tail -c 2000000 "$1" 2>/dev/null | awk -F'|' '
+        /^Performance:/ && match($0, /[0-9.]+ timesteps\/s/) { sps = substr($0, RSTART, RLENGTH - 12); next }
         /^MPI task timing breakdown/ { pv = kv = ""; ratio = 0; next }
         $1 ~ /^(Pair|Kspace) *$/ && $3 + 0 > 0 {
             name = $1; gsub(/ /, "", name)
             if (name == "Pair") pv = $5 + 0; else kv = $5 + 0
             if ($4 / $3 > ratio) ratio = $4 / $3
         }
-        END { if (pv != "" || kv != "") printf "pair_varavg=%s\nkspace_varavg=%s\nmax_over_avg=%.2f\n", pv, kv, ratio }'
+        END {
+            if (pv != "" || kv != "") printf "pair_varavg=%s\nkspace_varavg=%s\nmax_over_avg=%.2f\n", pv, kv, ratio
+            if (sps != "") print "steps_per_s=" sps
+        }'
 }
 
 # Step, Temp, E_bond, PotEng and Press of the last thermo output, multi or one-line style

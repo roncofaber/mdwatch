@@ -84,8 +84,15 @@ def test_rated_job_finished_without_slow_clears_suspect():
     evs = [ev("1", "SLOW", 10, "a,b"), started("2", 20, "a"), ev("2", "FINISHED", 90, "a")]
     sus, cleared = split(evs)
     assert sus == ["b"]
-    assert cleared == [{"node": "a", "by": "auto", "why": "job 2 ran at full rate",
+    assert cleared == [{"node": "a", "by": "auto", "why": "job 2 ended without a SLOW event",
                         "ts": iso(T0 + 90)}]
+
+
+def test_finished_job_below_its_rate_does_not_clear():
+    evs = [ev("1", "SLOW", 10, "a"), started("2", 20, "a"), {**ev("2", "FINISHED", 90, "a"), "steps_per_s": "9.8"}]
+    assert split(evs)[0] == ["a"]
+    evs[-1]["steps_per_s"] = "10.2"
+    assert split(evs)[1][0]["why"] == "job 2 ran at 10.2 steps/s (rate=10)"
 
 
 def test_running_rated_job_clears_after_warmup_plus_window():

@@ -413,7 +413,7 @@ check "probe final keys reach the terminal event" "$(python3 -c 'import json,sys
 # lammps tag: terminal event carries the load-imbalance figures of the timing breakdown
 setup
 mkdir -p "$T/w"
-{ echo "LAMMPS (22 Jul 2025 - Update 6)"; echo "MPI task timing breakdown:"
+{ echo "LAMMPS (22 Jul 2025 - Update 6)"; echo "Performance: 8.509 ns/day, 2.821 hours/ns, 98.481 timesteps/s, 4.103 Matom-step/s"; echo "MPI task timing breakdown:"
   echo "Section |  min time  |  avg time  |  max time  |%varavg| %total"
   echo "Pair    | 66.635     | 126.48     | 302.8      | 738.9 | 20.11"
   echo "Kspace  | 34.626     | 215.36     | 277.59     | 584.0 | 34.23"; } > "$T/w/log.lammps"
@@ -423,7 +423,7 @@ watch
 echo "700|COMPLETED|md|00:30:00|n1|0:0|$T/w|$T/w/o|$T/w/e|01:00:00|01:00:00|4|4G|mdwatch:lammps" > "$FAKE_DIR/sacct.txt"
 watch
 f=$(ls "$MDWATCH_HOME"/events/*700_FINISHED.json)
-check "FINISHED carries imbalance figures" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["pair_varavg"], e["kspace_varavg"], e["max_over_avg"])' "$f")" "738.9 584 2.39"
+check "FINISHED carries imbalance figures and the final rate" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["pair_varavg"], e["kspace_varavg"], e["max_over_avg"], e["steps_per_s"])' "$f")" "738.9 584 2.39 98.481"
 
 # a LAMMPS error on a non-root rank leaves only the MPI_ABORT banner: the FAILED event says so
 lmplog "$T/w/log.701.lammps" 15000; sleep 1; lmplog "$T/w/log.702.lammps" 10  # chained next segment, newer
