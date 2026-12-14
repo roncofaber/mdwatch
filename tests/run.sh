@@ -316,6 +316,23 @@ check "a SLOW during CLUSTER_SLOW names no node suspect" "$("$MDWATCH" nodes --j
 tick; for d in a b c; do lmplog "$T/$d/log.lammps" 82000; done; watch
 check "CLUSTER_RECOVERED closes the item" "$("$MDWATCH" attention | grep -c 'cluster:CLUSTER_SLOW') $(grep -c 'Title: mdwatch: CLUSTER_RECOVERED' "$FAKE_DIR/curl.log")" "0 1"
 
+# pend_move: a move= job pending on Resources is handed to the command after pend_move_after minutes; its output drives MOVE_PLANNED, JOB_MOVED and MOVE_DID_NOT_START
+setup
+conf ntfy_topic t; conf pend_move_after 10
+printf '#!/usr/bin/env bash\necho "$*" >> "%s"\necho "etna: idle=0"\necho "$(cat "%s") $1 from etna to etna_bigmem (idle=3): scontrol ..."\n' "$T/move.log" "$T/verb" > "$T/bin/mover"
+chmod +x "$T/bin/mover"; echo "would move" > "$T/verb"; conf pend_move mover
+printf '%s\n' "950|PENDING|seg||0:00|1:00:00|$T/w|Resources||mdwatch:move=etna_bigmem:etna_c40|etna" \
+    "951|PENDING|dep||0:00|1:00:00|$T/w|Dependency||mdwatch:move=etna_bigmem|etna" \
+    "952|PENDING|plain||0:00|1:00:00|$T/w|Resources||(null)|etna" > "$FAKE_DIR/squeue.txt"
+watch; tick 900; watch; tick 900; watch
+check "pend_move runs only for move= jobs on Resources or Priority, after pend_move_after, every pend_move_every" "$(cat "$T/move.log" | tr '\n' ' ')" "950 etna_bigmem:etna_c40 950 etna_bigmem:etna_c40 "
+check "a planned move is journaled once and not pushed" "$(events) $(cat "$FAKE_DIR/curl.log" 2>/dev/null | grep -c MOVE_PLANNED)" "950_MOVE_PLANNED 950_SUBMITTED 951_SUBMITTED 952_SUBMITTED  0"
+echo "moved" > "$T/verb"; tick 900; watch
+f=$(ls "$MDWATCH_HOME"/events/*950_JOB_MOVED.json 2>/dev/null)
+check "JOB_MOVED carries from, to and idle and is pushed" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["from"], e["to"], e["idle"])' "$f") $(grep -c 'from etna to etna_bigmem (3 idle' "$FAKE_DIR/curl.log")" "etna etna_bigmem 3 1"
+tick 900; watch
+check "a moved job still pending at the next try gives MOVE_DID_NOT_START once" "$(events | grep -o 950_MOVE_DID_NOT_START | wc -l)" "1"
+
 # a log larger than a pipe buffer must not abort the pass with SIGPIPE
 setup
 mkdir -p "$T/w"

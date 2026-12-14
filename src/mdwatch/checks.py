@@ -1,4 +1,5 @@
 import os
+import re
 import shlex
 import subprocess
 from dataclasses import dataclass, field
@@ -135,6 +136,50 @@ def check_pending(ctx: Ctx, row: QueueRow, js: "JobState", prev: str | None) -> 
                     f"pending {waited // 60}h{waited % 60}m: {reason.split(',')[0]}{note}"
                     f"{' | ' + where if where else ''}", tags)
     js.pend_at = ctx.now
+
+
+_MOVE = re.compile(r"(moved|would move) \S+ from (\S+) to (\S+) \(idle=(\d+)\)")
+
+
+def check_move(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
+    cfg, now, jobid, tags = ctx.cfg, ctx.now, row.jobid, js.tags
+    setting, allowed = str(cfg.get("pend_move")), tag_value(tags, "move")
+    if not setting or not allowed or allowed == "off" or row.reason not in ("Resources", "Priority"):
+        js.move_since = None
+        return
+    if js.move_since is None:
+        js.move_since = now
+    every = int(cfg.get("pend_move_every")) * 60
+    if now - js.move_since < int(cfg.get("pend_move_after")) * 60 or (js.move_at is not None and now - js.move_at < every):
+        return
+    js.move_at = now
+    if js.moved is not None and "movefail" not in js.flags:
+        src, dst, at = js.moved
+        announce(ctx, jobid, js, row.name, "MOVE_DID_NOT_START", {
+            "from": src, "to": dst, "moved_minutes": str((now - at) // 60), "reason": row.reason,
+            "workdir": row.workdir, "tags": tags_str(tags)})
+        ctx.emit.notify(jobid, row.name, "MOVE_DID_NOT_START", f"on {dst} {(now - at) // 60} min after the move: "
+                        f"{row.reason}", tags)
+        js.flags.add("movefail")
+    try:
+        cmd = shlex.split(setting)
+        code, stdout, _ = fsutil.run_bounded([*cmd, jobid, allowed], int(cfg.get("check_timeout")))
+    except (ValueError, OSError, subprocess.SubprocessError) as e:
+        warn_once(cfg, f"pend_move failed: {e}")
+        return
+    found = [m for m in map(_MOVE.match, stdout.splitlines()) if m]
+    if code != 0 or not found:
+        return
+    m = found[-1]
+    fields = {"from": m[2], "to": m[3], "idle": m[4], "workdir": row.workdir, "tags": tags_str(tags)}
+    if m[1] == "moved":
+        announce(ctx, jobid, js, row.name, "JOB_MOVED", fields)
+        ctx.emit.notify(jobid, row.name, "JOB_MOVED", f"from {m[2]} to {m[3]} ({m[4]} idle nodes there)", tags)
+        js.moved = (m[2], m[3], now)
+        js.flags.discard("movefail")
+    elif f"plan:{m[3]}" not in js.flags:
+        announce(ctx, jobid, js, row.name, "MOVE_PLANNED", fields)
+        js.flags.add(f"plan:{m[3]}")
 
 
 def _recent_file(path: str, depth: int, cutoff: float) -> bool:
