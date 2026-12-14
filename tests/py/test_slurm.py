@@ -121,12 +121,13 @@ def test_groups_nodes_and_reads_probed_models(tmp_path):
     ]
 
 
-def test_probe_submits_one_pinned_job_per_up_group(fake, capsys):
+def test_probe_submits_pinned_jobs_spread_over_each_up_group(fake, capsys):
     make, cfg, log = fake
     make("scontrol", f"printf '%s' '{NODES}'")
     make("sbatch", "echo 501")
     assert hardware.cmd_hardware(cfg, Namespace(args=["--probe", "etna_c40", "etna_bigmem"])) == 0
     calls = [ln for ln in log.read_text().splitlines() if ln.startswith("sbatch")]
-    assert len(calls) == 1 and "-p etna_c40 -w a1 " in calls[0] and "--comment=mdwatch:off" in calls[0]
+    assert [c.split(" -w ")[1].split()[0] for c in calls] == ["a1", "a2"] and "-p etna_c40 " in calls[0]
+    assert "--comment=mdwatch:off" in calls[0]
     assert "etna_bigmem: no node" in capsys.readouterr().out
     assert (cfg.home / "hardware.json").exists()

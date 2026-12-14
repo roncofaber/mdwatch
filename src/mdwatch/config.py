@@ -30,6 +30,7 @@ SETTINGS: dict[str, tuple[type, object]] = {
     "pend_check": (str, ""),
     "pend_move": (str, ""),
     "submit_cmd": (str, "sbatch"),
+    "hardware_probe_nodes": (int, 2),
     "pend_move_after": (int, 10),
     "pend_move_every": (int, 15),
     "host_stale": (int, 15),
@@ -64,7 +65,7 @@ SETTINGS: dict[str, tuple[type, object]] = {
     "index": (str, ""),
 }
 
-_POSITIVE = ("probe_timeout", "check_timeout")
+_POSITIVE = ("probe_timeout", "check_timeout", "hardware_probe_nodes")
 
 
 class ConfigError(Exception):

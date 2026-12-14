@@ -75,7 +75,7 @@ def probe(cfg, groups: list[dict], nodes: list[dict], parts: list[str]) -> int:
     except ValueError as e:
         sys.stderr.write(f"mdwatch hardware: bad submit_cmd: {e}\n")
         return 2
-    failed = 0
+    failed, k = 0, int(cfg.get("hardware_probe_nodes"))
     for g in groups:
         if g["partition"] not in parts:
             continue
@@ -83,8 +83,15 @@ def probe(cfg, groups: list[dict], nodes: list[dict], parts: list[str]) -> int:
         if not up:
             print(f"{g['partition']}: no node of {g['nodes'][0]}'s group is up; not probed")
             continue
-        node = next((n for n in up if state[n].startswith("IDLE")), up[0])
-        argv = [*submit, "-p", g["partition"], "-w", node, "-N", "1", "-n", "1", "-t", "5", "-J", "mdwatch-hw",
+        picks = up if k >= len(up) else [up[round(i * (len(up) - 1) / max(k - 1, 1))] for i in range(k)]
+        failed |= _submit(submit, out, g["partition"], picks)
+    return failed
+
+
+def _submit(submit: list[str], out, partition: str, picks: list[str]) -> int:
+    failed = 0
+    for node in picks:
+        argv = [*submit, "-p", partition, "-w", node, "-N", "1", "-n", "1", "-t", "5", "-J", "mdwatch-hw",
                 "--comment=mdwatch:off", f"--output={out}/probe-%N-%j.out", "--wrap", "lscpu"]
         try:
             p = subprocess.run(argv, capture_output=True, text=True, errors="replace", check=False)
@@ -96,7 +103,7 @@ def probe(cfg, groups: list[dict], nodes: list[dict], parts: list[str]) -> int:
             sys.stderr.write(f"mdwatch hardware: {node}: {(p.stderr.strip().splitlines() or ['failed'])[-1]}\n")
             failed = 1
             continue
-        print(f"{g['partition']}: probing {node} ({p.stdout.strip()})")
+        print(f"{partition}: probing {node} ({p.stdout.strip()})")
     return failed
 
 
