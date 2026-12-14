@@ -67,10 +67,10 @@ def fake(tmp_path, monkeypatch):
 
 def test_squeue_rows_keep_comment_pipes_and_cluster_flag(fake):
     make, cfg, log = fake
-    make("squeue", "echo '12|RUNNING|n|n1|1:00|2:00|/w|None|t|mdwatch:a|b'")
+    make("squeue", "echo '12|RUNNING|n|n1|1:00|2:00|/w|None|t|mdwatch:a|b|etna'")
     (row,) = squeue_rows(cfg)
-    assert row.comment == "mdwatch:a|b" and row.workdir == "/w"
-    assert log.read_text().strip() == "squeue -M lrc -u me -h -o %i|%T|%j|%N|%M|%l|%Z|%r|%V|%k"
+    assert row.comment == "mdwatch:a|b" and row.workdir == "/w" and row.partition == "etna"
+    assert log.read_text().strip() == "squeue -M lrc -u me -h -o %i|%T|%j|%N|%M|%l|%Z|%r|%V|%k|%P"
 
 
 def test_sacct_and_failures(fake):

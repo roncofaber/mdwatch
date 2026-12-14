@@ -30,7 +30,8 @@ Usage:
                                       escalated after MDWATCH_ATTENTION_TIMEOUT minutes, items whose last
                                       event is older than MDWATCH_ATTENTION_DAYS days are not listed
   mdwatch attention ack ID... -m WHY [--by NAME] [--until resolved|DUR]
-                                      close items (ID is JOBID:STATE or host:HOST:HOST_DOWN); --until also
+                                      close items (ID is JOBID:STATE, host:HOST:HOST_DOWN or
+                                      cluster:CLUSTER_SLOW); --until also
                                       drops PENDING_TOO_LONG and SLOW repeats that bring nothing new (same
                                       reason, own jobs ahead and pend_check output; same severity) until the
                                       item resolves or for DUR (N hours, Nh or Nm)

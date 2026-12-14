@@ -1,5 +1,6 @@
 import os
 import re
+import statistics
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -85,6 +86,42 @@ def _suspects(setting: str, jobid: str, timeout: int) -> tuple[str, str]:
     return suspects, note
 
 
+def check_cluster(ctx: Ctx) -> None:
+    cfg, st, now = ctx.cfg, ctx.st, ctx.now
+    need = int(cfg.get("cluster_slow_jobs"))
+    if need <= 0:
+        return
+    fresh = now - 2 * int(cfg.get("rate_window")) * 60
+    drop = int(cfg.get("cluster_drop"))
+    slow: list[tuple[str, str, float, float]] = []
+    for row in ctx.queue:
+        js, b = st.jobs.get(row.jobid), st.baselines.get(row.workdir)
+        if js is None or js.state != "RUNNING" or js.last_rate is None or js.last_rate[1] < fresh \
+                or b is None or len(b["rates"]) < int(cfg.get("rate_baseline")):
+            continue
+        base = statistics.median(b["rates"])
+        if js.last_rate[0] < base * (100 - drop) / 100:
+            slow.append((row.jobid, row.partition, js.last_rate[0], base))
+    parts = sorted({p for _, p, _, _ in slow if p})
+    active = len(slow) >= need and len(parts) >= int(cfg.get("cluster_slow_partitions"))
+    if active == st.cluster_slow:
+        return
+    ctx.check_lease()
+    st.cluster_slow = active
+    if not active:
+        ctx.emit.host_event("cluster", "CLUSTER_RECOVERED")
+        ctx.emit.notify_host("CLUSTER_RECOVERED", "cluster-wide slowdown over: fewer than "
+                             f"{need} of your rated jobs on {cfg.get('cluster_slow_partitions')} partitions are slow")
+        return
+    detail = ", ".join(f"{j} ({p or '?'}) {r:.2f}/{b:.2f}" for j, p, r, b in slow)
+    ctx.emit.host_event("cluster", "CLUSTER_SLOW", {
+        "jobs": ",".join(j for j, _, _, _ in slow), "partitions": ",".join(parts), "drop": str(drop),
+        "rates": detail})
+    ctx.emit.notify_host("CLUSTER_SLOW", f"{len(slow)} jobs on {len(parts)} partitions run more than {drop}% "
+                         f"below their own baseline at once (steps/s now/baseline): {detail}. A shared cause "
+                         "is likely; their SLOW events do not mark nodes as suspects while this lasts.")
+
+
 def check_rate(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
     cfg, now, tags, flags, jobid = ctx.cfg, ctx.now, js.tags, js.flags, row.jobid
     expected = tag_value(tags, "rate")
@@ -93,7 +130,9 @@ def check_rate(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
         js.slow_at is None or (slow_repeat > 0 and now - js.slow_at >= slow_repeat * 3600))
     target_tag = tag_value(tags, "target")
     want_target = (tag_set(tags, "target") or bool(target_tag)) and "short" not in flags
-    if not (want_slow or want_target):
+    sample = int(cfg.get("cluster_slow_jobs")) > 0 and (bool(_NUM.fullmatch(expected)) or tag_set(tags, "target")
+                                                         or bool(target_tag))
+    if not (want_slow or want_target or sample):
         return
     e, limit = to_seconds(row.elapsed), to_seconds(row.limit)
     if e < int(cfg.get("rate_warmup")) * 60:
@@ -122,6 +161,12 @@ def check_rate(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
         return
     rate = float(f"{(step - before[2]) / (now - before[1]):.2f}")
     rate_s = f"{rate:.2f}"
+    js.last_rate = (rate, now)
+    if row.workdir:
+        b = ctx.st.baselines.setdefault(row.workdir, {"rates": [], "seen": now})
+        b["seen"] = now
+        if len(b["rates"]) < int(cfg.get("rate_baseline")):
+            b["rates"].append(rate)
 
     def fields(*head: tuple[str, str]) -> dict[str, str]:
         out = dict(head)
@@ -140,10 +185,13 @@ def check_rate(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
         elif slow:
             ntags = tags + ["notify=urgent"] if severe else tags
             suspects, checked = _suspects(str(cfg.get("slow_check")), jobid, int(cfg.get("check_timeout")))
-            if not repeat:
+            cluster = ctx.st.cluster_slow
+            if not repeat and not cluster:
                 remember_slow_nodes(ctx.st, jobid, row.node, now, int(cfg.get("slow_memory")))
+            if cluster:
+                checked += "; during a cluster-wide slowdown (CLUSTER_SLOW)"
             head = {"node": row.node, "elapsed": row.elapsed, "rate": rate_s, "expected_rate": expected,
-                    "severe": str(int(severe)), "repeat": str(int(repeat)), "suspect_nodes": suspects, "log": log}
+                    "severe": str(int(severe)), "repeat": str(int(repeat)), "suspect_nodes": suspects, "cluster_slow": str(int(cluster)), "log": log}
             tail = {"workdir": row.workdir, "tags": tags_str(tags)}
             announce(ctx, jobid, js, row.name, "SLOW", {**fields(*head.items()), **tail})
             ctx.emit.notify(jobid, row.name, "SLOW",

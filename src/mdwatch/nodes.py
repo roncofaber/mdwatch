@@ -69,9 +69,26 @@ def _healthy_job(node: str, after: int, events: list[dict], by_job: dict[str, li
     return None
 
 
+def _cluster_wide(e: dict, spells: list[tuple[str, str | None, set[str]]]) -> bool:
+    ts, jobid = str(e.get("ts", "")), str(e.get("jobid"))
+    return any(jobid in jobs or (start <= ts and (end is None or ts <= end)) for start, end, jobs in spells)
+
+
+def cluster_spells(host_events: list[dict]) -> list[tuple[str, str | None, set[str]]]:
+    spells: list[tuple[str, str | None, set[str]]] = []
+    for h in host_events:
+        if h.get("state") == "CLUSTER_SLOW":
+            spells.append((str(h.get("ts", "")), None, set(str(h.get("jobs", "")).split(",")) - {""}))
+        elif h.get("state") == "CLUSTER_RECOVERED" and spells and spells[-1][1] is None:
+            start, _, jobs = spells[-1]
+            spells[-1] = (start, str(h.get("ts", "")), jobs)
+    return spells
+
+
 def analyze(events: list[dict], excluded: set[str], now: int, days: int,
-            clears: list[dict] = (), window: int | None = None) -> dict:
+            clears: list[dict] = (), window: int | None = None, host_events: list[dict] = ()) -> dict:
     horizon = now - days * 86400
+    spells = cluster_spells(list(host_events))
     pos = {str(e.get("id")): n for n, e in enumerate(events)}
     by_job: dict[str, list[tuple[int, dict]]] = {}
     for n, e in enumerate(events):
@@ -80,6 +97,8 @@ def analyze(events: list[dict], excluded: set[str], now: int, days: int,
     found: dict[str, dict] = {}
     for n, e in enumerate(events):
         if e.get("state") not in _EVIDENCE or epoch(str(e.get("ts", "")), now) < horizon:
+            continue
+        if e.get("state") == "SLOW" and _cluster_wide(e, spells):
             continue
         for node in _names(e):
             if node in excluded:
@@ -130,7 +149,7 @@ def report(cfg, index=None) -> dict:
     days = int(cfg.get("slow_memory"))
     window = int(cfg.get("rate_warmup")) + int(cfg.get("rate_window"))
     found = analyze(index.records("job_event"), {e["node"] for e in entries}, fsutil.now(), days,
-                    index.records("node_clear"), window)
+                    index.records("node_clear"), window, index.records("host_event"))
     return {
         "excluded": entries,
         "excluded_error": error,

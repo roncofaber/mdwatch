@@ -25,6 +25,7 @@ class QueueRow:
     reason: str
     submitted: str
     comment: str
+    partition: str = ""
 
 
 @dataclass
@@ -123,9 +124,11 @@ def _squeue(cfg: Config, *args: str) -> list[str]:
 
 def squeue_rows(cfg: Config) -> list[QueueRow]:
     rows = []
-    for ln in _squeue(cfg, "-o", "%i|%T|%j|%N|%M|%l|%Z|%r|%V|%k"):
+    for ln in _squeue(cfg, "-o", "%i|%T|%j|%N|%M|%l|%Z|%r|%V|%k|%P"):
         f = ln.split("|", 9)
-        rows.append(QueueRow(*f, *[""] * (10 - len(f))))
+        f += [""] * (10 - len(f))
+        comment, _, partition = f[9].rpartition("|") if "|" in f[9] else (f[9], "", "")
+        rows.append(QueueRow(*f[:9], comment, partition))
     return rows
 
 

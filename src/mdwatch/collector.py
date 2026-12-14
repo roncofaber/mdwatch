@@ -21,7 +21,7 @@ from .config import TERMINAL_EVENTS, Config
 from .emit import Emitter
 from .index import Index, open_index
 from .journal import Journal
-from .rate import job_probe, run_probe, slow_nodes_before
+from .rate import check_cluster, job_probe, run_probe, slow_nodes_before
 from .slurm import (
     canonical_state,
     is_running_state,
@@ -57,6 +57,7 @@ class JobState:
     pend_at: int | None = None
     paths: tuple[str, str] | None = None
     counts: dict[str, int] = field(default_factory=dict)
+    last_rate: tuple[float, int] | None = None
 
 
 @dataclass
@@ -65,6 +66,8 @@ class CollectorState:
     last_poll: str | None = None
     slow_nodesets: list[tuple[int, str, list[str]]] = field(default_factory=list)
     alerted_hosts: set[str] = field(default_factory=set)
+    cluster_slow: bool = False
+    baselines: dict[str, dict] = field(default_factory=dict)
 
 
 def _state_path(home: Path) -> Path:
@@ -85,12 +88,16 @@ def _from_json(data: dict) -> CollectorState:
             pend_at=None if j.get("pend_at") is None else int(j["pend_at"]),
             paths=None if paths is None else (str(paths[0]), str(paths[1])),
             counts={str(k): int(v) for k, v in j.get("counts", {}).items()},
+            last_rate=None if j.get("last_rate") is None else (float(j["last_rate"][0]), int(j["last_rate"][1])),
         )
     return CollectorState(
         jobs=jobs,
         last_poll=data.get("last_poll"),
         slow_nodesets=[(int(t), str(j), [str(n) for n in nodes]) for t, j, nodes in data.get("slow_nodesets", [])],
         alerted_hosts={str(h) for h in data.get("alerted_hosts", [])},
+        cluster_slow=bool(data.get("cluster_slow", False)),
+        baselines={str(w): {"rates": [float(x) for x in b["rates"]], "seen": int(b["seen"])}
+                   for w, b in data.get("baselines", {}).items()},
     )
 
 
@@ -161,13 +168,15 @@ def save_state(home: Path, st: CollectorState) -> None:
                 "state": j.state, "flags": sorted(j.flags), "time": j.time, "tags": j.tags,
                 "pend_since": j.pend_since, "rate": j.rate, "slow_at": j.slow_at,
                 "pend_at": j.pend_at,
-                "paths": j.paths, "counts": j.counts,
+                "paths": j.paths, "counts": j.counts, "last_rate": j.last_rate,
             }
             for jid, j in st.jobs.items()
         },
         "last_poll": st.last_poll,
         "slow_nodesets": st.slow_nodesets,
         "alerted_hosts": sorted(st.alerted_hosts),
+        "cluster_slow": st.cluster_slow,
+        "baselines": st.baselines,
     }
     fsutil.atomic_write(_state_path(home), json.dumps(data, indent=1) + "\n")
 
@@ -301,6 +310,7 @@ def _queue_job(ctx: Ctx, row) -> None:
             announce(ctx, jobid, js, row.name, "REQUEUED", {"workdir": row.workdir, "tags": tags_str(tags)})
             ctx.emit.notify(jobid, row.name, "REQUEUED", "", tags)
             js.flags, js.pend_since, js.rate, js.slow_at, js.pend_at = set(), None, None, None, None
+            js.last_rate = None
         state = "PENDING"
         js.state = state
         check_pending(ctx, row, js, prev)
@@ -387,6 +397,8 @@ def _prune(cfg: Config, st: CollectorState, now: int) -> None:
     for jobid in [j for j, js in st.jobs.items() if now - js.time > keep]:
         del st.jobs[jobid]
         (cfg.home / "intent" / jobid).unlink(missing_ok=True)
+    for workdir in [w for w, b in st.baselines.items() if now - b["seen"] > keep]:
+        del st.baselines[workdir]
     cutoff = now - int(cfg.get("event_days")) * 86400
     for path in (cfg.home / "events").glob("*.json"):
         try:
@@ -420,6 +432,7 @@ def run_pass(cfg: Config) -> int:
             _check_hosts(cfg, st, emit, now)
             seen: set[str] = set()
             _handle_queue(ctx, seen)
+            _guarded(ctx, "cluster", check_cluster, ctx)
             _finish_jobs(ctx, _gone_jobs(cfg, st, seen, now), seen)
             _prune(cfg, st, now)
         except LeaseLost as e:
