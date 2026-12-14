@@ -29,6 +29,7 @@ SETTINGS: dict[str, tuple[type, object]] = {
     "pend_repeat": (float, 3.0),
     "pend_check": (str, ""),
     "pend_move": (str, ""),
+    "submit_cmd": (str, "sbatch"),
     "pend_move_after": (int, 10),
     "pend_move_every": (int, 15),
     "host_stale": (int, 15),

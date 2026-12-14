@@ -1,8 +1,10 @@
 import os
 import stat
+from argparse import Namespace
 
 import pytest
 
+from mdwatch import hardware
 from mdwatch.config import load_config
 from mdwatch.slurm import (
     TERMINAL_EVENTS,
@@ -99,3 +101,32 @@ def test_expand_nodes_and_scancel(fake):
     make("scancel", "exit 0")
     assert scancel(cfg, ["1", "2"]) is True
     assert log.read_text().splitlines()[-1] == "scancel -M lrc 1 2"
+
+
+NODES = """\
+NodeName=a1 CoresPerSocket=20 CPUTot=40 AvailableFeatures=etna,etna_c40 Gres=(null) OS=Linux 4.18 #1 SMP RealMemory=96205 Sockets=2 State=IDLE ThreadsPerCore=1 Partitions=etna_c40
+NodeName=a2 CoresPerSocket=20 CPUTot=40 AvailableFeatures=etna,etna_c40 Gres=(null) RealMemory=96300 Sockets=2 State=ALLOCATED ThreadsPerCore=1 Partitions=etna_c40
+NodeName=b1 CoresPerSocket=16 CPUTot=32 AvailableFeatures=etna_bigmem Gres=(null) RealMemory=95266 Sockets=2 State=DOWN+DRAIN ThreadsPerCore=1 Partitions=etna_bigmem
+"""
+
+
+def test_groups_nodes_and_reads_probed_models(tmp_path):
+    home = tmp_path
+    (home / "hardware").mkdir()
+    (home / "hardware" / "probe-a2-77.out").write_text("Architecture: x86_64\nModel name:   Intel(R) Xeon(R) Gold 6230 CPU\n")
+    groups = hardware.group(hardware.parse_nodes(NODES), hardware.read_models(home))
+    assert [(g["partition"], g["nodes"], g["cpus"], g["mem_gb"], g["models"]) for g in groups] == [
+        ("etna_bigmem", ["b1"], 32, 96, []),
+        ("etna_c40", ["a1", "a2"], 40, 96, ["Intel(R) Xeon(R) Gold 6230 CPU"]),
+    ]
+
+
+def test_probe_submits_one_pinned_job_per_up_group(fake, capsys):
+    make, cfg, log = fake
+    make("scontrol", f"printf '%s' '{NODES}'")
+    make("sbatch", "echo 501")
+    assert hardware.cmd_hardware(cfg, Namespace(args=["--probe", "etna_c40", "etna_bigmem"])) == 0
+    calls = [ln for ln in log.read_text().splitlines() if ln.startswith("sbatch")]
+    assert len(calls) == 1 and "-p etna_c40 -w a1 " in calls[0] and "--comment=mdwatch:off" in calls[0]
+    assert "etna_bigmem: no node" in capsys.readouterr().out
+    assert (cfg.home / "hardware.json").exists()

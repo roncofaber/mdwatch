@@ -45,6 +45,11 @@ Usage:
                                       them; a node that is not a suspect exits 2
   mdwatch top [--once] [--json]       one screen: collector health, open attention items, campaigns with
                                       job counts, excluded and suspect nodes (--once is the default)
+  mdwatch hardware [--json]           node groups per partition (cores, sockets, memory, features, GRES)
+                                      from scontrol, with the CPU model where probed; saved to
+                                      hardware.json, refreshed by every run
+  mdwatch hardware --probe PART...    submit one lscpu job per node group of these partitions (with
+                                      MDWATCH_SUBMIT_CMD); a later run reads the CPU models
   mdwatch status [--json]             configuration and scheduler state; --json prints one JSON object
   mdwatch config set KEY VALUE        write a setting among the top-level settings of config.toml (before
                                       [hook_env]); an unknown key or a bad value exits 2 and writes nothing
@@ -73,6 +78,8 @@ Per-job options go in the job comment: sbatch --comment=mdwatch:stall=30,notify=
   target[=STEP]          SHORT_OF_TARGET when the run is projected to stop before its target step; your
                          pending jobs with the same workdir (the rest of a chain) count toward the time
                          left, and MDWATCH_TARGET_MARGIN asks for that percent spare
+  move=PART:PART...      while pending on Resources or Priority, hand the job to MDWATCH_PEND_MOVE to
+                         move it to one of these partitions (JOB_MOVED; MOVE_PLANNED in a dry run)
   probe=NAME             progress probe for rate= and the terminal event (default lammps); see probes/
   lammps                 same as probe=lammps: LAMMPS load-imbalance figures in the terminal event
   any other key=value is passed to hooks in the "tags" field (e.g. agent=off)
@@ -210,6 +217,12 @@ def cmd_daemon(cfg, args: argparse.Namespace) -> int:
     return run(cfg, args)
 
 
+def cmd_hardware(cfg, args: argparse.Namespace) -> int:
+    from mdwatch.hardware import cmd_hardware as run
+
+    return run(cfg, args)
+
+
 COMMANDS = {
     "install": cmd_install,
     "remove": cmd_remove,
@@ -220,6 +233,7 @@ COMMANDS = {
     "campaign": cmd_campaign,
     "attention": cmd_attention,
     "nodes": cmd_nodes,
+    "hardware": cmd_hardware,
     "top": cmd_top,
     "watch": cmd_watch,
     "wait": cmd_wait,
