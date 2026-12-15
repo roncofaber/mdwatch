@@ -122,12 +122,31 @@ def check_cluster(ctx: Ctx) -> None:
                          "is likely; their SLOW events do not mark nodes as suspects while this lasts.")
 
 
+def _peer_reference(st: "CollectorState", name: str, part: str, members: list, keep: int) -> tuple[float, str, str]:
+    """Rate a peer=NAME job on PART is held to, and what it is: the fastest running peer there or the best rate
+    remembered for NAME on PART; with neither, the slowest of the best rates on the other partitions."""
+    best_row, best = max(members, key=lambda m: m[1].last_rate[0])
+    top, src = best.last_rate[0], f"peer {best_row.jobid} on {best_row.node}"
+    mem = st.peer_rates.get(f"{name}|{part}")
+    if mem is not None and mem[1] >= keep and mem[0] > top:
+        top, src = mem[0], f"the best {name} rate seen on {part or '?'} ({mem[2]})"
+    if len(members) > 1 or mem is not None:
+        return top, src, best_row.jobid if src.startswith("peer") else mem[2]
+    others = [(r, k.split("|", 1)[1], j) for k, (r, t, j) in st.peer_rates.items()
+              if k.startswith(f"{name}|") and k != f"{name}|{part}" and t >= keep]
+    if not others:
+        return 0.0, "", ""
+    r, other, j = min(others)
+    return r, f"every other partition's best (slowest: {other}, job {j})", j
+
+
 def check_peers(ctx: Ctx) -> None:
     cfg, st, now = ctx.cfg, ctx.st, ctx.now
     drop = int(cfg.get("peer_drop"))
     if drop <= 0:
         return
     fresh = now - 2 * int(cfg.get("rate_window")) * 60
+    keep = now - int(cfg.get("slow_memory")) * 86400
     groups: dict[tuple[str, str], list[tuple[QueueRow, JobState]]] = {}
     for row in ctx.queue:
         js = st.jobs.get(row.jobid)
@@ -137,13 +156,10 @@ def check_peers(ctx: Ctx) -> None:
         if name:
             groups.setdefault((name, row.partition), []).append((row, js))
     for (name, part), members in groups.items():
-        if len(members) < 2:
-            continue
-        best_row, best = max(members, key=lambda m: m[1].last_rate[0])
-        top = best.last_rate[0]
+        top, src, ref_job = _peer_reference(st, name, part, members, keep)
         for row, js in members:
             rate = js.last_rate[0]
-            if rate >= top * (100 - drop) / 100:
+            if top <= 0 or rate >= top * (100 - drop) / 100:
                 js.flags.discard("peerslow")
                 continue
             if "peerslow" in js.flags or js.slow_at is not None:
@@ -156,15 +172,20 @@ def check_peers(ctx: Ctx) -> None:
             announce(ctx, row.jobid, js, row.name, "SLOW", {
                 "node": row.node, "elapsed": row.elapsed, "rate": f"{rate:.2f}", "expected_rate": f"{top:.2f}",
                 "severe": "0", "repeat": "0", "suspect_nodes": suspects, "cluster_slow": str(int(cluster)),
-                "peer": name, "peer_job": best_row.jobid, "peer_node": best_row.node,
+                "peer": name, "peer_job": ref_job, "peer_ref": src,
                 "workdir": row.workdir, "tags": tags_str(js.tags)})
             ctx.emit.notify(row.jobid, row.name, "SLOW",
-                            f"on {row.node}: {rate:.2f} steps/s, more than {drop}% below peer {best_row.jobid} "
-                            f"({top:.2f} on {part or '?'}, peer={name}){'; suspects: ' + suspects if suspects else ''}"
-                            f"{checked}", js.tags)
+                            f"on {row.node}: {rate:.2f} steps/s, more than {drop}% below {top:.2f}, {src} "
+                            f"(peer={name}){'; suspects: ' + suspects if suspects else ''}{checked}", js.tags)
             js.state = "RUNNING"
             js.flags.add("peerslow")
             js.slow_at = now
+    for (name, part), members in groups.items():
+        for row, js in members:
+            key, rate = f"{name}|{part}", js.last_rate[0]
+            mem = st.peer_rates.get(key)
+            if "peerslow" not in js.flags and (mem is None or mem[1] < keep or rate > mem[0]):
+                st.peer_rates[key] = [rate, now, row.jobid]
 
 
 def check_rate(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
