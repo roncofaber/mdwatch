@@ -53,6 +53,7 @@ SETTINGS: dict[str, tuple[type, object]] = {
     "cluster_slow_jobs": (int, 3),
     "cluster_slow_partitions": (int, 2),
     "cluster_drop": (int, 15),
+    "peer_drop": (int, 15),
     "keep_hours": (int, 48),
     "event_days": (int, 60),
     "slow_check": (str, ""),

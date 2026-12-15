@@ -22,7 +22,7 @@ _NUM = re.compile(r"[0-9]+(\.[0-9]+)?")
 def job_probe(tags: list[str]) -> str:
     p = tag_value(tags, "probe")
     if not p and (tag_set(tags, "lammps") or tag_set(tags, "target") or tag_value(tags, "rate")
-                  or tag_value(tags, "target")):
+                  or tag_value(tags, "target") or tag_value(tags, "peer")):
         p = "lammps"
     return p
 
@@ -122,6 +122,51 @@ def check_cluster(ctx: Ctx) -> None:
                          "is likely; their SLOW events do not mark nodes as suspects while this lasts.")
 
 
+def check_peers(ctx: Ctx) -> None:
+    cfg, st, now = ctx.cfg, ctx.st, ctx.now
+    drop = int(cfg.get("peer_drop"))
+    if drop <= 0:
+        return
+    fresh = now - 2 * int(cfg.get("rate_window")) * 60
+    groups: dict[tuple[str, str], list[tuple[QueueRow, JobState]]] = {}
+    for row in ctx.queue:
+        js = st.jobs.get(row.jobid)
+        if js is None or js.state != "RUNNING" or js.last_rate is None or js.last_rate[1] < fresh:
+            continue
+        name = tag_value(js.tags, "peer")
+        if name:
+            groups.setdefault((name, row.partition), []).append((row, js))
+    for (name, part), members in groups.items():
+        if len(members) < 2:
+            continue
+        best_row, best = max(members, key=lambda m: m[1].last_rate[0])
+        top = best.last_rate[0]
+        for row, js in members:
+            rate = js.last_rate[0]
+            if rate >= top * (100 - drop) / 100:
+                js.flags.discard("peerslow")
+                continue
+            if "peerslow" in js.flags or js.slow_at is not None:
+                continue
+            ctx.check_lease()
+            suspects, checked = _suspects(str(cfg.get("slow_check")), row.jobid, int(cfg.get("check_timeout")))
+            cluster = st.cluster_slow
+            if not cluster:
+                remember_slow_nodes(st, row.jobid, row.node, now, int(cfg.get("slow_memory")))
+            announce(ctx, row.jobid, js, row.name, "SLOW", {
+                "node": row.node, "elapsed": row.elapsed, "rate": f"{rate:.2f}", "expected_rate": f"{top:.2f}",
+                "severe": "0", "repeat": "0", "suspect_nodes": suspects, "cluster_slow": str(int(cluster)),
+                "peer": name, "peer_job": best_row.jobid, "peer_node": best_row.node,
+                "workdir": row.workdir, "tags": tags_str(js.tags)})
+            ctx.emit.notify(row.jobid, row.name, "SLOW",
+                            f"on {row.node}: {rate:.2f} steps/s, more than {drop}% below peer {best_row.jobid} "
+                            f"({top:.2f} on {part or '?'}, peer={name}){'; suspects: ' + suspects if suspects else ''}"
+                            f"{checked}", js.tags)
+            js.state = "RUNNING"
+            js.flags.add("peerslow")
+            js.slow_at = now
+
+
 def check_rate(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
     cfg, now, tags, flags, jobid = ctx.cfg, ctx.now, js.tags, js.flags, row.jobid
     expected = tag_value(tags, "rate")
@@ -130,8 +175,9 @@ def check_rate(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
         js.slow_at is None or (slow_repeat > 0 and now - js.slow_at >= slow_repeat * 3600))
     target_tag = tag_value(tags, "target")
     want_target = (tag_set(tags, "target") or bool(target_tag)) and "short" not in flags
-    sample = int(cfg.get("cluster_slow_jobs")) > 0 and (bool(_NUM.fullmatch(expected)) or tag_set(tags, "target")
-                                                         or bool(target_tag))
+    sample = (int(cfg.get("cluster_slow_jobs")) > 0 and (bool(_NUM.fullmatch(expected)) or tag_set(tags, "target")
+                                                          or bool(target_tag))) \
+        or (int(cfg.get("peer_drop")) > 0 and bool(tag_value(tags, "peer")))
     if not (want_slow or want_target or sample):
         return
     e, limit = to_seconds(row.elapsed), to_seconds(row.limit)
