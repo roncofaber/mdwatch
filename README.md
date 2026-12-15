@@ -182,6 +182,7 @@ MDWATCH_PROBES_DIR=         # extra probes directory, searched before the shippe
 MDWATCH_PROBE_TIMEOUT=20    # seconds a probe may run
 MDWATCH_CHECK_TIMEOUT=120   # seconds slow_check and pend_check may run
 MDWATCH_RATE_DROP=25        # SLOW when a rate= job is this percent below its expected rate
+MDWATCH_SLOW_WINDOWS=2      # ... in this many consecutive rate windows (rate= and peer=), so one stall such as a restart write does not count
 MDWATCH_RATE_SEVERE=30      # below this percent of the expected rate, SLOW pushes at urgent priority
 MDWATCH_TARGET_MARGIN=0     # SHORT_OF_TARGET unless the time left covers the remaining steps with this percent spare
 MDWATCH_RATE_BASELINE=3     # rate measurements per workdir whose median is its baseline for CLUSTER_SLOW
