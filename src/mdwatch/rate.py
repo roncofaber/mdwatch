@@ -122,6 +122,18 @@ def check_cluster(ctx: Ctx) -> None:
                          "is likely; their SLOW events do not mark nodes as suspects while this lasts.")
 
 
+def _sustained(js: "JobState", kind: str, low: bool, window: int, need: int) -> bool:
+    """True once the rate measured in `need` consecutive windows was low; a window is counted once."""
+    if not low:
+        js.low.pop(kind, None)
+        return False
+    count, seen = js.low.get(kind, [0, 0])
+    if seen != window:
+        count += 1
+        js.low[kind] = [count, window]
+    return count >= need
+
+
 def _peer_reference(st: "CollectorState", name: str, part: str, members: list, keep: int) -> tuple[float, str, str]:
     """Rate a peer=NAME job on PART is held to, and what it is: the fastest running peer there or the best rate
     remembered for NAME on PART; with neither, the slowest of the best rates on the other partitions."""
@@ -159,8 +171,10 @@ def check_peers(ctx: Ctx) -> None:
         top, src, ref_job = _peer_reference(st, name, part, members, keep)
         for row, js in members:
             rate = js.last_rate[0]
-            if top <= 0 or rate >= top * (100 - drop) / 100:
+            low = top > 0 and rate < top * (100 - drop) / 100
+            if not low:
                 js.flags.discard("peerslow")
+            if not _sustained(js, "peer", low, js.last_rate[1], int(cfg.get("slow_windows"))):
                 continue
             if "peerslow" in js.flags or js.slow_at is not None:
                 continue
@@ -243,7 +257,8 @@ def check_rate(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
 
     if want_slow:
         exp = float(expected)
-        slow = rate < exp * (100 - int(cfg.get("rate_drop"))) / 100
+        slow = _sustained(js, "rate", rate < exp * (100 - int(cfg.get("rate_drop"))) / 100, now,
+                          int(cfg.get("slow_windows")))
         severe = rate < exp * int(cfg.get("rate_severe")) / 100
         repeat = js.slow_at is not None
         last = ctx.holds.get(f"{jobid}:SLOW")

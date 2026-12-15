@@ -43,6 +43,7 @@ SETTINGS: dict[str, tuple[type, object]] = {
     "stall_minutes": (int, 0),
     "stall_depth": (int, 4),
     "rate_drop": (int, 25),
+    "slow_windows": (int, 2),
     "rate_severe": (int, 30),
     "slow_repeat": (float, 3.0),
     "slow_memory": (int, 14),
@@ -66,7 +67,7 @@ SETTINGS: dict[str, tuple[type, object]] = {
     "index": (str, ""),
 }
 
-_POSITIVE = ("probe_timeout", "check_timeout", "hardware_probe_nodes")
+_POSITIVE = ("probe_timeout", "check_timeout", "hardware_probe_nodes", "slow_windows")
 
 
 class ConfigError(Exception):

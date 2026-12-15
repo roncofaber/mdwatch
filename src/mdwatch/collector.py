@@ -62,6 +62,7 @@ class JobState:
     move_since: int | None = None
     move_at: int | None = None
     moved: tuple[str, str, int] | None = None
+    low: dict[str, list[int]] = field(default_factory=dict)
 
 
 @dataclass
@@ -97,6 +98,7 @@ def _from_json(data: dict) -> CollectorState:
             move_since=None if j.get("move_since") is None else int(j["move_since"]),
             move_at=None if j.get("move_at") is None else int(j["move_at"]),
             moved=None if j.get("moved") is None else (str(j["moved"][0]), str(j["moved"][1]), int(j["moved"][2])),
+            low={str(k): [int(v[0]), int(v[1])] for k, v in j.get("low", {}).items()},
         )
     return CollectorState(
         jobs=jobs,
@@ -178,7 +180,7 @@ def save_state(home: Path, st: CollectorState) -> None:
                 "pend_since": j.pend_since, "rate": j.rate, "slow_at": j.slow_at,
                 "pend_at": j.pend_at,
                 "paths": j.paths, "counts": j.counts, "last_rate": j.last_rate,
-                "move_since": j.move_since, "move_at": j.move_at, "moved": j.moved,
+                "move_since": j.move_since, "move_at": j.move_at, "moved": j.moved, "low": j.low,
             }
             for jid, j in st.jobs.items()
         },

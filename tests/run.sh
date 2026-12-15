@@ -284,6 +284,10 @@ check "first rate sample is silent" "$(events)" "600_STARTED 601_STARTED 602_STA
 tick
 lmplog "$T/w/log.lammps" 2000; lmplog "$T/v/log.lammps" 16000 multi
 watch
+check "one slow window is not enough (MDWATCH_SLOW_WINDOWS)" "$(events)" "600_STARTED 601_STARTED 602_STARTED "
+tick
+lmplog "$T/w/log.lammps" 3000; lmplog "$T/v/log.lammps" 31000 multi
+watch
 check "SLOW when the rate drops, not for a healthy job" "$(events)" "600_SLOW 600_STARTED 601_STARTED 602_STARTED "
 f=$(ls "$MDWATCH_HOME"/events/*600_SLOW.json)
 check "SLOW carries nodes and rates" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["node"], e["expected_rate"], float(e["rate"]) < 1, e["severe"])' "$f")" "n1,n2 10 True 1"
@@ -301,7 +305,7 @@ check "a job starting on a SLOW job's nodes is flagged" "$(python3 -c 'import js
 
 # CLUSTER_SLOW: rated jobs on several partitions dropping below their workdir baseline at once; their SLOWs are not node evidence
 setup
-conf ntfy_topic t; conf rate_baseline 1
+conf ntfy_topic t; conf rate_baseline 1; conf slow_windows 1
 mkdir -p "$T/a" "$T/b" "$T/c"
 for d in a b c; do lmplog "$T/$d/log.lammps" 1000; done
 printf '%s\n' "640|RUNNING|a|n1|30:00|4:00:00|$T/a|None||mdwatch:rate=25|etna" \
@@ -318,7 +322,7 @@ check "CLUSTER_RECOVERED closes the item" "$("$MDWATCH" attention | grep -c 'clu
 
 # peer=: a job slow from its first sample, against a faster job with the same peer tag on the same partition
 setup
-conf ntfy_topic t
+conf ntfy_topic t; conf slow_windows 1
 mkdir -p "$T/a" "$T/b" "$T/c"
 for d in a b c; do lmplog "$T/$d/log.lammps" 1000; done
 printf '%s\n' "660|RUNNING|a|n1|30:00|4:00:00|$T/a|None||mdwatch:peer=x|etna" \
@@ -415,6 +419,7 @@ check "target_margin asks for spare time" "$(events)" "622_SHORT_OF_TARGET 622_S
 
 # probe=NAME: a user probe drives rate= and adds its keys to SLOW and terminal events
 setup
+conf slow_windows 1
 mkdir -p "$T/w" "$MDWATCH_HOME/probes"
 cat > "$MDWATCH_HOME/probes/counter" <<'SH'
 #!/usr/bin/env bash
