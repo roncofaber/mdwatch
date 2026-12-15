@@ -72,6 +72,7 @@ class CollectorState:
     alerted_hosts: set[str] = field(default_factory=set)
     cluster_slow: bool = False
     baselines: dict[str, dict] = field(default_factory=dict)
+    peer_rates: dict[str, list] = field(default_factory=dict)
 
 
 def _state_path(home: Path) -> Path:
@@ -105,6 +106,7 @@ def _from_json(data: dict) -> CollectorState:
         cluster_slow=bool(data.get("cluster_slow", False)),
         baselines={str(w): {"rates": [float(x) for x in b["rates"]], "seen": int(b["seen"])}
                    for w, b in data.get("baselines", {}).items()},
+        peer_rates={str(k): [float(v[0]), int(v[1]), str(v[2])] for k, v in data.get("peer_rates", {}).items()},
     )
 
 
@@ -185,6 +187,7 @@ def save_state(home: Path, st: CollectorState) -> None:
         "alerted_hosts": sorted(st.alerted_hosts),
         "cluster_slow": st.cluster_slow,
         "baselines": st.baselines,
+        "peer_rates": st.peer_rates,
     }
     fsutil.atomic_write(_state_path(home), json.dumps(data, indent=1) + "\n")
 
@@ -408,6 +411,9 @@ def _prune(cfg: Config, st: CollectorState, now: int) -> None:
         (cfg.home / "intent" / jobid).unlink(missing_ok=True)
     for workdir in [w for w, b in st.baselines.items() if now - b["seen"] > keep]:
         del st.baselines[workdir]
+    memory = now - int(cfg.get("slow_memory")) * 86400
+    for key in [k for k, v in st.peer_rates.items() if v[1] < memory]:
+        del st.peer_rates[key]
     cutoff = now - int(cfg.get("event_days")) * 86400
     for path in (cfg.home / "events").glob("*.json"):
         try:

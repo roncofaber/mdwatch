@@ -326,10 +326,20 @@ printf '%s\n' "660|RUNNING|a|n1|30:00|4:00:00|$T/a|None||mdwatch:peer=x|etna" \
     "662|RUNNING|c|n3|30:00|4:00:00|$T/c|None||mdwatch:peer=x|lr6" > "$FAKE_DIR/squeue.txt"
 watch; tick
 lmplog "$T/a/log.lammps" 31000; lmplog "$T/b/log.lammps" 21000; lmplog "$T/c/log.lammps" 11000; watch
-check "peer= flags only the job well below its fastest peer on the same partition, once" "$(events) $(grep -c 'below peer 660' "$FAKE_DIR/curl.log")" \
+check "peer= flags only the job well below its fastest peer on the same partition, once" "$(events) $(grep -c 'peer 660 on n1 (peer=x)' "$FAKE_DIR/curl.log")" \
     "660_STARTED 661_SLOW 661_STARTED 662_STARTED  1"
 check "the peer SLOW names the peer and makes the node a suspect" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["peer"], e["peer_job"])' "$MDWATCH_HOME"/events/*_661_SLOW.json) $("$MDWATCH" nodes --json | python3 -c 'import json,sys; print([s["node"] for s in json.load(sys.stdin)["suspects"]])')" \
     "x 660 ['n2']"
+mkdir -p "$T/d"; lmplog "$T/d/log.lammps" 1000
+echo "663|RUNNING|d|n4|30:00|4:00:00|$T/d|None||mdwatch:peer=x|etna_c40" >> "$FAKE_DIR/squeue.txt"
+tick; for d in a b c; do lmplog "$T/$d/log.lammps" 61000; done; lmplog "$T/d/log.lammps" 1000; watch
+tick; lmplog "$T/d/log.lammps" 6000; watch
+check "a lone peer on a new partition is held to the slowest best rate of the other partitions; its slow rate is not remembered" "$(python3 -c '
+import json,sys
+e, st = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
+others = min((v[0], v[2]) for k, v in st["peer_rates"].items() if k != "x|etna_c40")
+print(float(e["expected_rate"]) == others[0], e["peer_job"] == others[1], len(st["peer_rates"]))' "$MDWATCH_HOME"/events/*_663_SLOW.json "$MDWATCH_HOME/collector/state.json")" \
+    "True True 2"
 
 # pend_move: a move= job pending on Resources is handed to the command after pend_move_after minutes; its output drives MOVE_PLANNED, JOB_MOVED and MOVE_DID_NOT_START
 setup
