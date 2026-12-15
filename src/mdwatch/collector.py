@@ -22,7 +22,7 @@ from .config import TERMINAL_EVENTS, Config
 from .emit import Emitter
 from .index import Index, open_index
 from .journal import Journal
-from .rate import check_cluster, job_probe, run_probe, slow_nodes_before
+from .rate import check_cluster, check_peers, job_probe, run_probe, slow_nodes_before
 from .slurm import (
     canonical_state,
     is_running_state,
@@ -442,6 +442,7 @@ def run_pass(cfg: Config) -> int:
             seen: set[str] = set()
             _handle_queue(ctx, seen)
             _guarded(ctx, "cluster", check_cluster, ctx)
+            _guarded(ctx, "peers", check_peers, ctx)
             _finish_jobs(ctx, _gone_jobs(cfg, st, seen, now), seen)
             _prune(cfg, st, now)
         except LeaseLost as e:

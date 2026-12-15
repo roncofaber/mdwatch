@@ -316,6 +316,21 @@ check "a SLOW during CLUSTER_SLOW names no node suspect" "$("$MDWATCH" nodes --j
 tick; for d in a b c; do lmplog "$T/$d/log.lammps" 82000; done; watch
 check "CLUSTER_RECOVERED closes the item" "$("$MDWATCH" attention | grep -c 'cluster:CLUSTER_SLOW') $(grep -c 'Title: mdwatch: CLUSTER_RECOVERED' "$FAKE_DIR/curl.log")" "0 1"
 
+# peer=: a job slow from its first sample, against a faster job with the same peer tag on the same partition
+setup
+conf ntfy_topic t
+mkdir -p "$T/a" "$T/b" "$T/c"
+for d in a b c; do lmplog "$T/$d/log.lammps" 1000; done
+printf '%s\n' "660|RUNNING|a|n1|30:00|4:00:00|$T/a|None||mdwatch:peer=x|etna" \
+    "661|RUNNING|b|n2|30:00|4:00:00|$T/b|None||mdwatch:peer=x|etna" \
+    "662|RUNNING|c|n3|30:00|4:00:00|$T/c|None||mdwatch:peer=x|lr6" > "$FAKE_DIR/squeue.txt"
+watch; tick
+lmplog "$T/a/log.lammps" 31000; lmplog "$T/b/log.lammps" 21000; lmplog "$T/c/log.lammps" 11000; watch
+check "peer= flags only the job well below its fastest peer on the same partition, once" "$(events) $(grep -c 'below peer 660' "$FAKE_DIR/curl.log")" \
+    "660_STARTED 661_SLOW 661_STARTED 662_STARTED  1"
+check "the peer SLOW names the peer and makes the node a suspect" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["peer"], e["peer_job"])' "$MDWATCH_HOME"/events/*_661_SLOW.json) $("$MDWATCH" nodes --json | python3 -c 'import json,sys; print([s["node"] for s in json.load(sys.stdin)["suspects"]])')" \
+    "x 660 ['n2']"
+
 # pend_move: a move= job pending on Resources is handed to the command after pend_move_after minutes; its output drives MOVE_PLANNED, JOB_MOVED and MOVE_DID_NOT_START
 setup
 conf ntfy_topic t; conf pend_move_after 10
