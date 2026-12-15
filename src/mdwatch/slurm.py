@@ -1,4 +1,3 @@
-import functools
 import math
 import re
 import subprocess
@@ -238,25 +237,6 @@ def scontrol_paths(jobid: str) -> tuple[str, str]:
         if eq and k in paths:
             paths[k] = v
     return paths["StdOut"], paths["StdErr"]
-
-
-@functools.cache
-def fabric_map() -> dict[str, str]:
-    """Node to fabric: the highest-level switch of `scontrol show topology` that lists it (empty without topology)."""
-    best: dict[str, tuple[int, str]] = {}
-    for line in _lines(_run(["scontrol", "show", "topology"])):
-        f = dict(kv.split("=", 1) for kv in line.split() if "=" in kv)
-        name, nodes = f.get("SwitchName", ""), f.get("Nodes", "")
-        level = int(f["Level"]) if f.get("Level", "").isdecimal() else 0
-        for n in (expand_nodes(nodes) if "[" in nodes else nodes.split(",")) if nodes and name else []:
-            if n and (n not in best or level > best[n][0]):
-                best[n] = (level, name)
-    return {n: s for n, (_, s) in best.items()}
-
-
-def fabric_of(nodelist: str, partition: str) -> str:
-    nodes = expand_nodes(nodelist) if nodelist and nodelist != "(null)" else []
-    return fabric_map().get(nodes[0], partition) if nodes else partition
 
 
 def expand_nodes(nodelist: str) -> list[str]:

@@ -71,7 +71,7 @@ class CollectorState:
     last_poll: str | None = None
     slow_nodesets: list[tuple[int, str, list[str]]] = field(default_factory=list)
     alerted_hosts: set[str] = field(default_factory=set)
-    cluster_slow: list[str] = field(default_factory=list)
+    cluster_slow: bool = False
     baselines: dict[str, dict] = field(default_factory=dict)
     peer_rates: dict[str, list] = field(default_factory=dict)
 
@@ -105,7 +105,7 @@ def _from_json(data: dict) -> CollectorState:
         last_poll=data.get("last_poll"),
         slow_nodesets=[(int(t), str(j), [str(n) for n in nodes]) for t, j, nodes in data.get("slow_nodesets", [])],
         alerted_hosts={str(h) for h in data.get("alerted_hosts", [])},
-        cluster_slow=[str(f) for f in data.get("cluster_slow", [])] if isinstance(data.get("cluster_slow"), list) else [],
+        cluster_slow=bool(data.get("cluster_slow", False)),
         baselines={str(w): {"rates": [float(x) for x in b["rates"]], "seen": int(b["seen"])}
                    for w, b in data.get("baselines", {}).items()},
         peer_rates={str(k): [float(v[0]), int(v[1]), str(v[2])] for k, v in data.get("peer_rates", {}).items()},
