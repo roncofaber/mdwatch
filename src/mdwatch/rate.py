@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from . import fsutil
 from .checks import Ctx, announce, run_check
 from .config import Config
-from .slurm import QueueRow, expand_nodes, fabric_of, to_seconds
+from .slurm import QueueRow, expand_nodes, to_seconds
 from .tags import tag_set, tag_value, tags_str
 from .warnlog import warn_once
 
@@ -92,39 +92,34 @@ def check_cluster(ctx: Ctx) -> None:
     if need <= 0:
         return
     fresh = now - 2 * int(cfg.get("rate_window")) * 60
-    drop, share = int(cfg.get("cluster_drop")), int(cfg.get("cluster_slow_share"))
-    sampled: dict[str, list[tuple[str, str, float, float]]] = {}
+    drop = int(cfg.get("cluster_drop"))
+    slow: list[tuple[str, str, float, float]] = []
     for row in ctx.queue:
         js, b = st.jobs.get(row.jobid), st.baselines.get(f"{row.workdir}|{row.partition}")
         if js is None or js.state != "RUNNING" or js.last_rate is None or js.last_rate[1] < fresh \
                 or b is None or len(b["rates"]) < int(cfg.get("rate_baseline")):
             continue
-        sampled.setdefault(fabric_of(row.node, row.partition), []).append(
-            (row.jobid, row.partition, js.last_rate[0], statistics.median(b["rates"])))
-    slow_fabrics: dict[str, list[tuple[str, str, float, float]]] = {}
-    for fabric, jobs in sampled.items():
-        down = [j for j in jobs if j[2] < j[3] * (100 - drop) / 100]
-        if len(jobs) >= need and 100 * len(down) >= share * len(jobs):
-            slow_fabrics[fabric] = down
-    active = sorted(slow_fabrics)
+        base = statistics.median(b["rates"])
+        if js.last_rate[0] < base * (100 - drop) / 100:
+            slow.append((row.jobid, row.partition, js.last_rate[0], base))
+    parts = sorted({p for _, p, _, _ in slow if p})
+    active = len(slow) >= need and len(parts) >= int(cfg.get("cluster_slow_partitions"))
     if active == st.cluster_slow:
         return
     ctx.check_lease()
     st.cluster_slow = active
     if not active:
         ctx.emit.host_event("cluster", "CLUSTER_RECOVERED")
-        ctx.emit.notify_host("CLUSTER_RECOVERED", f"fabric-wide slowdown over: on no fabric are {share}% of at least "
-                             f"{need} rated jobs more than {drop}% below their baseline")
+        ctx.emit.notify_host("CLUSTER_RECOVERED", "cluster-wide slowdown over: fewer than "
+                             f"{need} of your rated jobs on {cfg.get('cluster_slow_partitions')} partitions are slow")
         return
-    slow = [j for f in active for j in slow_fabrics[f]]
     detail = ", ".join(f"{j} ({p or '?'}) {r:.2f}/{b:.2f}" for j, p, r, b in slow)
-    counts = ", ".join(f"{f} {len(slow_fabrics[f])}/{len(sampled[f])}" for f in active)
     ctx.emit.host_event("cluster", "CLUSTER_SLOW", {
-        "jobs": ",".join(j for j, _, _, _ in slow), "fabrics": ",".join(active),
-        "partitions": ",".join(sorted({p for _, p, _, _ in slow if p})), "drop": str(drop), "rates": detail})
-    ctx.emit.notify_host("CLUSTER_SLOW", f"rated jobs more than {drop}% below their own baseline on fabric "
-                         f"{counts} (steps/s now/baseline): {detail}. A shared cause is likely; SLOW events on "
-                         "that fabric do not mark nodes as suspects while this lasts.")
+        "jobs": ",".join(j for j, _, _, _ in slow), "partitions": ",".join(parts), "drop": str(drop),
+        "rates": detail})
+    ctx.emit.notify_host("CLUSTER_SLOW", f"{len(slow)} jobs on {len(parts)} partitions run more than {drop}% "
+                         f"below their own baseline at once (steps/s now/baseline): {detail}. A shared cause "
+                         "is likely; their SLOW events do not mark nodes as suspects while this lasts.")
 
 
 def _sustained(js: "JobState", kind: str, low: bool, window: int, need: int) -> bool:
@@ -185,7 +180,7 @@ def check_peers(ctx: Ctx) -> None:
                 continue
             ctx.check_lease()
             suspects, checked = _suspects(str(cfg.get("slow_check")), row.jobid, int(cfg.get("check_timeout")))
-            cluster = fabric_of(row.node, row.partition) in st.cluster_slow
+            cluster = st.cluster_slow
             if not cluster:
                 remember_slow_nodes(st, row.jobid, row.node, now, int(cfg.get("slow_memory")))
             announce(ctx, row.jobid, js, row.name, "SLOW", {
@@ -272,7 +267,7 @@ def check_rate(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
         elif slow:
             ntags = tags + ["notify=urgent"] if severe else tags
             suspects, checked = _suspects(str(cfg.get("slow_check")), jobid, int(cfg.get("check_timeout")))
-            cluster = fabric_of(row.node, row.partition) in ctx.st.cluster_slow
+            cluster = ctx.st.cluster_slow
             if not repeat and not cluster:
                 remember_slow_nodes(ctx.st, jobid, row.node, now, int(cfg.get("slow_memory")))
             if cluster:
