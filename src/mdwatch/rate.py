@@ -126,6 +126,7 @@ def _sustained(js: "JobState", kind: str, low: bool, window: int, need: int) -> 
     """True once the rate measured in `need` consecutive windows was low; a window is counted once."""
     if not low:
         js.low.pop(kind, None)
+        js.low.pop(f"{kind}_rate", None)
         return False
     count, seen = js.low.get(kind, [0, 0])
     if seen != window:
@@ -176,7 +177,9 @@ def check_peers(ctx: Ctx) -> None:
                 js.flags.discard("peerslow")
             if not _sustained(js, "peer", low, js.last_rate[1], int(cfg.get("slow_windows"))):
                 continue
-            if "peerslow" in js.flags or js.slow_at is not None:
+            alerted = js.low.get("peer_rate", [0, 0])[0] / 100
+            worse = alerted > 0 and rate < alerted * (100 - drop) / 100
+            if ("peerslow" in js.flags or js.slow_at is not None) and not worse:
                 continue
             ctx.check_lease()
             suspects, checked = _suspects(str(cfg.get("slow_check")), row.jobid, int(cfg.get("check_timeout")))
@@ -185,15 +188,17 @@ def check_peers(ctx: Ctx) -> None:
                 remember_slow_nodes(st, row.jobid, row.node, now, int(cfg.get("slow_memory")))
             announce(ctx, row.jobid, js, row.name, "SLOW", {
                 "node": row.node, "elapsed": row.elapsed, "rate": f"{rate:.2f}", "expected_rate": f"{top:.2f}",
-                "severe": "0", "repeat": "0", "suspect_nodes": suspects, "cluster_slow": str(int(cluster)),
+                "severe": "0", "repeat": str(int(worse)), "suspect_nodes": suspects, "cluster_slow": str(int(cluster)),
                 "peer": name, "peer_job": ref_job, "peer_ref": src,
                 "workdir": row.workdir, "tags": tags_str(js.tags)})
             ctx.emit.notify(row.jobid, row.name, "SLOW",
-                            f"on {row.node}: {rate:.2f} steps/s, more than {drop}% below {top:.2f}, {src} "
+                            f"on {row.node}: {rate:.2f} steps/s{f', down from {alerted:.2f} at the last SLOW' if worse else ''}, "
+                            f"more than {drop}% below {top:.2f}, {src} "
                             f"(peer={name}){'; suspects: ' + suspects if suspects else ''}{checked}", js.tags)
             js.state = "RUNNING"
             js.flags.add("peerslow")
             js.slow_at = now
+            js.low["peer_rate"] = [round(rate * 100), now]
     for (name, part), members in groups.items():
         for row, js in members:
             key, rate = f"{name}|{part}", js.last_rate[0]
