@@ -337,6 +337,7 @@ check "STARTED and SLOW name the job's leaf switches from scontrol show topology
     "ib-etna-1:1 ib-etna-1:1"
 check "the peer SLOW names the peer and makes the node a suspect" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["peer"], e["peer_job"])' "$MDWATCH_HOME"/events/*_661_SLOW.json) $("$MDWATCH" nodes --json | python3 -c 'import json,sys; print([s["node"] for s in json.load(sys.stdin)["suspects"]])')" \
     "x 660 ['n2']"
+check "nodes --markdown lists a suspect with its leaf switch" "$("$MDWATCH" nodes --markdown | grep -c '^| n2 | ib-etna-1 | 661 | SLOW |')" "1"
 tick; lmplog "$T/a/log.lammps" 46000; lmplog "$T/b/log.lammps" 26000; lmplog "$T/c/log.lammps" 21000; watch
 check "a peer SLOW re-raises when the job falls more than peer_drop below its alerted rate" "$(printf '%s\n' "$MDWATCH_HOME"/events/*_661_SLOW* | wc -l) $(grep -c 'down from [0-9.]* at the last SLOW' "$FAKE_DIR/curl.log")" "2 1"
 mkdir -p "$T/d"; lmplog "$T/d/log.lammps" 1000
