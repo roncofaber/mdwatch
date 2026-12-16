@@ -3,6 +3,7 @@ import math
 import re
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 
 from .config import TERMINAL_EVENTS, Config  # noqa: F401  (re-exported)
@@ -107,11 +108,19 @@ def _cluster_args(cfg: Config) -> list[str]:
     return ["-M", str(clusters)] if clusters else []
 
 
-def _run(argv: list[str]) -> str | None:
+FAILURES: list[tuple[float, str, str]] = []
+
+
+def _run(argv: list[str], log: bool = True) -> str | None:
     try:
         p = subprocess.run(argv, capture_output=True, text=True, errors="replace", check=False)
-    except OSError:
+    except OSError as e:
+        if log:
+            FAILURES.append((time.time(), argv[0], str(e)))
         return None
+    if p.returncode != 0 and log:
+        last = [ln.strip() for ln in p.stderr.splitlines() if ln.strip()][-1:] or [""]
+        FAILURES.append((time.time(), argv[0], f"exit {p.returncode}: {last[0]}"))
     return p.stdout if p.returncode == 0 else None
 
 
@@ -231,7 +240,7 @@ def sacct_paths(cfg: Config, jobid: str) -> tuple[str, str, str]:
 
 
 def scontrol_paths(jobid: str) -> tuple[str, str]:
-    out = _run(["scontrol", "show", "job", "-o", jobid]) or ""
+    out = _run(["scontrol", "show", "job", "-o", jobid], log=False) or ""
     paths = {"StdOut": "", "StdErr": ""}
     for tok in out.split():
         k, eq, v = tok.partition("=")
@@ -246,7 +255,7 @@ def topology() -> dict[str, tuple[str, str]]:
     highest-level one; empty without a topology plugin."""
     leaf: dict[str, str] = {}
     top: dict[str, tuple[int, str]] = {}
-    for line in _lines(_run(["scontrol", "show", "topology"])):
+    for line in _lines(_run(["scontrol", "show", "topology"], log=False)):
         f = dict(kv.split("=", 1) for kv in line.split() if "=" in kv)
         name, nodes = f.get("SwitchName", ""), f.get("Nodes", "")
         if not name or not nodes:
