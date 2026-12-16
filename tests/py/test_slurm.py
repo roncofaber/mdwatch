@@ -119,6 +119,9 @@ def test_groups_nodes_and_reads_probed_models(tmp_path):
         ("etna_bigmem", ["b1"], 32, 96, []),
         ("etna_c40", ["a1", "a2.etna0"], 40, 96, ["Intel(R) Xeon(R) Gold 6230 CPU"]),
     ]
+    topo = {"a1": ("ib-etna-12", "ib-etna"), "a2.etna0": ("ib-etna-11", "ib-etna")}
+    c40 = hardware.group(hardware.parse_nodes(NODES), {}, topo)[1]
+    assert c40["fabrics"] == ["ib-etna"] and c40["leaves"] == {"ib-etna-12": 1, "ib-etna-11": 1}
 
 
 def test_probe_submits_pinned_jobs_spread_over_each_up_group(fake, capsys):

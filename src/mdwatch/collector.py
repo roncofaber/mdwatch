@@ -26,6 +26,7 @@ from .rate import check_cluster, check_peers, job_probe, run_probe, slow_nodes_b
 from .slurm import (
     canonical_state,
     is_running_state,
+    leaf_summary,
     sacct_finished,
     sacct_max_rss,
     sacct_recent,
@@ -332,7 +333,7 @@ def _queue_job(ctx: Ctx, row) -> None:
         if not prev or prev == "PENDING":
             before = slow_nodes_before(st, jobid, row.node, now, int(cfg.get("slow_memory")))
             announce(ctx, jobid, js, row.name, "STARTED", {
-                "node": row.node, "timelimit": row.limit, "workdir": row.workdir,
+                "node": row.node, "leaves": leaf_summary(row.node), "timelimit": row.limit, "workdir": row.workdir,
                 "slow_nodes_of": before, "tags": tags_str(tags)})
             detail = f"on {row.node}" + (f"; same nodes as SLOW job {before}" if before else "")
             ctx.emit.notify(jobid, row.name, "STARTED", detail, tags + (["notify=high"] if before else []))

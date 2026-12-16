@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 from . import fsutil
-from .slurm import _cluster_args
+from .slurm import _cluster_args, topology
 
 _KV = re.compile(r"(\w+)=(\S*)")
 _KEYS = ("partition", "cpus", "sockets", "cores_per_socket", "threads", "mem_gb", "features", "gres")
@@ -34,12 +34,17 @@ def parse_nodes(text: str) -> list[dict]:
     return nodes
 
 
-def group(nodes: list[dict], models: dict[str, str]) -> list[dict]:
+def group(nodes: list[dict], models: dict[str, str], topo: dict[str, tuple[str, str]] | None = None) -> list[dict]:
     groups: dict[tuple, dict] = {}
     for n in nodes:
         key = tuple(n[k] for k in _KEYS)
-        g = groups.setdefault(key, {**{k: n[k] for k in _KEYS}, "nodes": [], "models": []})
+        g = groups.setdefault(key, {**{k: n[k] for k in _KEYS}, "nodes": [], "models": [], "fabrics": [], "leaves": {}})
         g["nodes"].append(n["node"])
+        leaf, fabric = (topo or {}).get(n["node"], ("", ""))
+        if fabric and fabric not in g["fabrics"]:
+            g["fabrics"].append(fabric)
+        if leaf:
+            g["leaves"][leaf] = g["leaves"].get(leaf, 0) + 1
         m = models.get(n["node"]) or models.get(n["node"].split(".")[0])
         if m and m not in g["models"]:
             g["models"].append(m)
@@ -125,16 +130,19 @@ def cmd_hardware(cfg, args) -> int:
         sys.stderr.write("mdwatch hardware: scontrol show node failed\n")
         return 1
     nodes = parse_nodes(text)
-    groups = group(nodes, read_models(cfg.home))
-    fsutil.atomic_write(cfg.home / "hardware.json",
-                        json.dumps({"updated": fsutil.iso(fsutil.now()), "groups": groups}, indent=1) + "\n")
+    topo = topology()
+    groups = group(nodes, read_models(cfg.home), topo)
+    fsutil.atomic_write(cfg.home / "hardware.json", json.dumps({
+        "updated": fsutil.iso(fsutil.now()), "groups": groups,
+        "topology": {n: {"leaf": leaf, "fabric": fabric} for n, (leaf, fabric) in sorted(topo.items())}}, indent=1) + "\n")
     if parts:
         return probe(cfg, groups, nodes, parts)
     if as_json:
         print(json.dumps(groups, indent=1))
         return 0
     for g in groups:
+        net = f"  {','.join(g['fabrics'])} ({len(g['leaves'])} leaves)" if g["fabrics"] else ""
         print(f"{g['partition']:<14} {len(g['nodes']):>4} nodes  {g['cpus']:>3} cpus "
               f"({g['sockets']}x{g['cores_per_socket']}x{g['threads']})  {g['mem_gb']:>4} GB  "
-              f"{g['features']}  {g['gres']}  {'; '.join(g['models']) or 'model unknown (--probe)'}")
+              f"{g['features']}  {g['gres']}  {'; '.join(g['models']) or 'model unknown (--probe)'}{net}")
     return 0
