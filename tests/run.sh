@@ -323,6 +323,7 @@ check "CLUSTER_RECOVERED closes the item" "$("$MDWATCH" attention | grep -c 'clu
 # peer=: a job slow from its first sample, against a faster job with the same peer tag on the same partition
 setup
 conf ntfy_topic t; conf slow_windows 1
+printf '%s\n' "SwitchName=ib-etna-1 Level=0 Nodes=n1,n2" "SwitchName=ib-etna Level=1 Nodes=n1,n2 Switches=ib-etna-1" > "$FAKE_DIR/topology.txt"
 mkdir -p "$T/a" "$T/b" "$T/c"
 for d in a b c; do lmplog "$T/$d/log.lammps" 1000; done
 printf '%s\n' "660|RUNNING|a|n1|30:00|4:00:00|$T/a|None||mdwatch:peer=x|etna" \
@@ -332,6 +333,8 @@ watch; tick
 lmplog "$T/a/log.lammps" 31000; lmplog "$T/b/log.lammps" 21000; lmplog "$T/c/log.lammps" 11000; watch
 check "peer= flags only the job well below its fastest peer on the same partition, once" "$(events) $(grep -c 'peer 660 on n1 (peer=x)' "$FAKE_DIR/curl.log")" \
     "660_STARTED 661_SLOW 661_STARTED 662_STARTED  1"
+check "STARTED and SLOW name the job's leaf switches from scontrol show topology" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["leaves"], json.load(open(sys.argv[2]))["leaves"])' "$MDWATCH_HOME"/events/*_661_STARTED.json "$MDWATCH_HOME"/events/*_661_SLOW.json)" \
+    "ib-etna-1:1 ib-etna-1:1"
 check "the peer SLOW names the peer and makes the node a suspect" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["peer"], e["peer_job"])' "$MDWATCH_HOME"/events/*_661_SLOW.json) $("$MDWATCH" nodes --json | python3 -c 'import json,sys; print([s["node"] for s in json.load(sys.stdin)["suspects"]])')" \
     "x 660 ['n2']"
 tick; lmplog "$T/a/log.lammps" 46000; lmplog "$T/b/log.lammps" 26000; lmplog "$T/c/log.lammps" 21000; watch

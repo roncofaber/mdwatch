@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from . import fsutil
 from .checks import Ctx, announce, run_check
 from .config import Config
-from .slurm import QueueRow, expand_nodes, to_seconds
+from .slurm import QueueRow, expand_nodes, leaf_summary, to_seconds
 from .tags import tag_set, tag_value, tags_str
 from .warnlog import warn_once
 
@@ -187,7 +187,8 @@ def check_peers(ctx: Ctx) -> None:
             if not cluster:
                 remember_slow_nodes(st, row.jobid, row.node, now, int(cfg.get("slow_memory")))
             announce(ctx, row.jobid, js, row.name, "SLOW", {
-                "node": row.node, "elapsed": row.elapsed, "rate": f"{rate:.2f}", "expected_rate": f"{top:.2f}",
+                "node": row.node, "leaves": leaf_summary(row.node), "elapsed": row.elapsed, "rate": f"{rate:.2f}",
+                "expected_rate": f"{top:.2f}",
                 "severe": "0", "repeat": str(int(worse)), "suspect_nodes": suspects, "cluster_slow": str(int(cluster)),
                 "peer": name, "peer_job": ref_job, "peer_ref": src,
                 "workdir": row.workdir, "tags": tags_str(js.tags)})
@@ -277,7 +278,7 @@ def check_rate(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
                 remember_slow_nodes(ctx.st, jobid, row.node, now, int(cfg.get("slow_memory")))
             if cluster:
                 checked += "; during a cluster-wide slowdown (CLUSTER_SLOW)"
-            head = {"node": row.node, "elapsed": row.elapsed, "rate": rate_s, "expected_rate": expected,
+            head = {"node": row.node, "leaves": leaf_summary(row.node), "elapsed": row.elapsed, "rate": rate_s, "expected_rate": expected,
                     "severe": str(int(severe)), "repeat": str(int(repeat)), "suspect_nodes": suspects, "cluster_slow": str(int(cluster)), "log": log}
             tail = {"workdir": row.workdir, "tags": tags_str(tags)}
             announce(ctx, jobid, js, row.name, "SLOW", {**fields(*head.items()), **tail})

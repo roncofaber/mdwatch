@@ -1,3 +1,4 @@
+import functools
 import math
 import re
 import subprocess
@@ -237,6 +238,38 @@ def scontrol_paths(jobid: str) -> tuple[str, str]:
         if eq and k in paths:
             paths[k] = v
     return paths["StdOut"], paths["StdErr"]
+
+
+@functools.cache
+def topology() -> dict[str, tuple[str, str]]:
+    """Node to (leaf switch, fabric) from `scontrol show topology`: the level-0 switch listing it and the
+    highest-level one; empty without a topology plugin."""
+    leaf: dict[str, str] = {}
+    top: dict[str, tuple[int, str]] = {}
+    for line in _lines(_run(["scontrol", "show", "topology"])):
+        f = dict(kv.split("=", 1) for kv in line.split() if "=" in kv)
+        name, nodes = f.get("SwitchName", ""), f.get("Nodes", "")
+        if not name or not nodes:
+            continue
+        level = int(f["Level"]) if f.get("Level", "").isdecimal() else 0
+        for n in expand_nodes(nodes) if "[" in nodes else nodes.split(","):
+            if level == 0:
+                leaf[n] = name
+            if n not in top or level > top[n][0]:
+                top[n] = (level, name)
+    return {n: (leaf.get(n, ""), s) for n, (_, s) in top.items()}
+
+
+def leaf_summary(nodelist: str) -> str:
+    """'LEAF:COUNT,...' for a node list, most nodes first; empty without topology."""
+    if not nodelist or nodelist == "(null)":
+        return ""
+    topo, counts = topology(), {}
+    for n in expand_nodes(nodelist):
+        leaf = topo.get(n, ("", ""))[0]
+        if leaf:
+            counts[leaf] = counts.get(leaf, 0) + 1
+    return ",".join(f"{k}:{v}" for k, v in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
 
 
 def expand_nodes(nodelist: str) -> list[str]:
