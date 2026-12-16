@@ -475,6 +475,11 @@ MDWATCH_JOB_STATE=FAILED MDWATCH_JOB_STDOUT="$T/w/o" "$here/../probes/lammps" fi
 check "an all-rank ERROR line in the job output is reported" "$(grep -c '^lammps_error=ERROR on proc 204: Out of range' "$T/p.out")" "1"
 check "FAILED names a lost non-root error and the last thermo" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["lammps_error"][:32], "|", e["lammps_last_thermo"])' "$f")" "message lost: rank 204 called MP | Step=15000 Temp=301 PotEng=-1.1"
 
+# a failed SLURM command is logged with its time and error
+setup
+touch "$FAKE_DIR/squeue_down"; watch; rm "$FAKE_DIR/squeue_down"
+check "a failed squeue is logged to slurm_errors.log with its error" "$(grep -c ' squeue exit 1: slurm_load_jobs error: Unable to contact slurm controller' "$MDWATCH_HOME/logs/slurm_errors.log")" "1"
+
 # finished jobs are forgotten after MDWATCH_KEEP_HOURS
 setup
 echo "1000|RUNNING|k|n1|1:00|1:00:00|$T/w|None||(null)" > "$FAKE_DIR/squeue.txt"

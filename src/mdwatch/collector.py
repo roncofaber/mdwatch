@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import attention, fsutil, lease
+from . import attention, fsutil, lease, slurm
 from .checks import (
     Ctx,
     LeaseLost,
@@ -426,6 +426,20 @@ def _prune(cfg: Config, st: CollectorState, now: int) -> None:
             pass
 
 
+def _log_slurm_failures(cfg: Config) -> None:
+    if not slurm.FAILURES:
+        return
+    lines = "".join(f"{fsutil.iso(int(t))} {cfg.get('hostname')} {cmd} {why}\n" for t, cmd, why in slurm.FAILURES)
+    slurm.FAILURES.clear()
+    log = cfg.home / "logs" / "slurm_errors.log"
+    try:
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("a") as f:
+            f.write(lines)
+    except OSError as e:
+        print(f"mdwatch: cannot write {log}: {e}", file=sys.stderr)
+
+
 def run_pass(cfg: Config) -> int:
     now = fsutil.now()
     host = str(cfg.get("hostname"))
@@ -465,6 +479,7 @@ def run_pass(cfg: Config) -> int:
             try:
                 emit.flush()
             finally:
+                _log_slurm_failures(cfg)
                 if lost is None:
                     save_state(cfg.home, st)
         if lost is not None:

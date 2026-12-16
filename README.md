@@ -23,7 +23,7 @@ Everything lives under `~/.mdwatch` (override with `MDWATCH_HOME`):
 - `campaigns/NAME/campaign.toml`: one folder per registered campaign (see `mdwatch campaign`).
 - `events/`: one JSON file per event, derived from the journal.
 - `lease`, `collector/`, `hosts/`: the collector lease, its state and one heartbeat per login node.
-- `hooks.d/`, `probes/`, `logs/`: your hooks, your probes and the warnings log.
+- `hooks.d/`, `probes/`, `logs/`: your hooks, your probes, the warnings log and `logs/slurm_errors.log` (one `TIME HOST COMMAND exit N: LAST_STDERR_LINE` line per failed SLURM command, such as a controller that cannot be contacted).
 
 Only one collector runs at a time. Each `mdwatch watch` pass tries to take a lease (`lease` holds `host`, `pid`, `epoch` and `expires`); the holder polls and the other login nodes stand by until the lease expires, so events are not duplicated and a second login node takes over when the first goes down. `mdwatch status --json` shows the current `lease`.
 
