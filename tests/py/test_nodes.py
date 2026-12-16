@@ -23,10 +23,12 @@ def test_suspects_from_slow_and_node_fail():
         ev("1", "SLOW", 10, "a,b"), ev("2", "SLOW", 20, "b,c"), ev("3", "NODE_FAIL", 30, "d"),
         ev("4", "SLOW", -90 * 86400, "old"), ev("5", "STARTED", 40, "z"), ev("6", "SLOW", 50, ""),
     ]
-    got = nodes.suspects(evs, {"c"}, T0 + 100, 14)
-    assert [s["node"] for s in got] == ["d", "b", "a"]
+    got = nodes.suspects(evs, set(), T0 + 100, 14)
+    assert [s["node"] for s in got] == ["d", "b", "c", "a"]
     b = got[1]
     assert b["jobs"] == ["1", "2"] and b["states"] == ["SLOW"] and b["last_ts"] == iso(T0 + 20)
+    # a SLOW of a job holding an excluded node is explained by that node
+    assert [s["node"] for s in nodes.suspects(evs, {"c"}, T0 + 100, 14)] == ["d", "a", "b"]
 
 
 def test_excluded_cmd_tsv(cfg, tmp_path, monkeypatch):
