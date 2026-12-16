@@ -4,7 +4,7 @@ import signal
 import time
 
 from mdwatch import fsutil
-from mdwatch.checks import run_check
+from mdwatch.checks import check_output, run_check
 
 
 def hanging(tmp_path):
@@ -28,6 +28,8 @@ def test_hung_slow_check_returns_on_time(tmp_path):
     t = time.monotonic()
     assert run_check(hanging(tmp_path), "1", timeout=1) is None
     assert time.monotonic() - t < 3
+    assert check_output(hanging(tmp_path), "1", timeout=1) == (None, "timed out after 1s")
+    assert check_output("sh -c 'echo no step >&2; exit 1'", "1", timeout=5) == (None, "exit 1: no step")
 
 
 def test_escaped_descendant_holding_the_pipe_does_not_stall(tmp_path):

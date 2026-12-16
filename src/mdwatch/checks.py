@@ -69,19 +69,27 @@ def _submit_epoch(submitted: str) -> int | None:
 
 
 def run_check(setting: str, jobid: str, timeout: int) -> str | None:
+    return check_output(setting, jobid, timeout)[0]
+
+
+def check_output(setting: str, jobid: str, timeout: int) -> tuple[str | None, str]:
+    """(output lines joined, "") or (None, why it failed; empty when no command is set)."""
     try:
         cmd = shlex.split(setting)
-    except ValueError:
-        return None
+    except ValueError as e:
+        return None, f"cannot parse the command: {e}"
     if not cmd:
-        return None
+        return None, ""
     try:
-        code, stdout, _ = fsutil.run_bounded([*cmd, jobid], timeout)
-    except (OSError, subprocess.SubprocessError):
-        return None
+        code, stdout, stderr = fsutil.run_bounded([*cmd, jobid], timeout)
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, str(e)
+    if code is None:
+        return None, f"timed out after {timeout}s"
     if code != 0:
-        return None
-    return "; ".join([ln for ln in stdout.splitlines() if ln][:20])
+        last = [ln for ln in stderr.splitlines() if ln.strip()][-1:] or [""]
+        return None, f"exit {code}{': ' + last[0].strip() if last[0] else ''}"
+    return "; ".join([ln for ln in stdout.splitlines() if ln][:20]), ""
 
 
 def check_pending(ctx: Ctx, row: QueueRow, js: "JobState", prev: str | None) -> None:
