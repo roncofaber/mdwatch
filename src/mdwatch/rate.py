@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import fsutil
-from .checks import Ctx, announce, run_check
+from .checks import Ctx, announce, check_output
 from .config import Config
 from .slurm import QueueRow, expand_nodes, leaf_summary, to_seconds
 from .tags import tag_set, tag_value, tags_str
@@ -78,12 +78,12 @@ def remember_slow_nodes(st: "CollectorState", jobid: str, nodelist: str, now: in
     st.slow_nodesets.append((now, jobid, expand_nodes(nodelist)))
 
 
-def _suspects(setting: str, jobid: str, timeout: int) -> tuple[str, str]:
-    suspects = run_check(setting, jobid, timeout)
+def _suspects(setting: str, jobid: str, timeout: int) -> tuple[str, str, str]:
+    suspects, error = check_output(setting, jobid, timeout)
     if suspects is None:
-        return "", ""
+        return "", f"; node check failed ({error})" if error else "", error
     note = "" if suspects else "; node check found no suspect (interconnect or the node set as a whole?)"
-    return suspects, note
+    return suspects, note, ""
 
 
 def check_cluster(ctx: Ctx) -> None:
@@ -182,14 +182,14 @@ def check_peers(ctx: Ctx) -> None:
             if ("peerslow" in js.flags or js.slow_at is not None) and not worse:
                 continue
             ctx.check_lease()
-            suspects, checked = _suspects(str(cfg.get("slow_check")), row.jobid, int(cfg.get("check_timeout")))
+            suspects, checked, check_error = _suspects(str(cfg.get("slow_check")), row.jobid, int(cfg.get("check_timeout")))
             cluster = st.cluster_slow
             if not cluster:
                 remember_slow_nodes(st, row.jobid, row.node, now, int(cfg.get("slow_memory")))
             announce(ctx, row.jobid, js, row.name, "SLOW", {
                 "node": row.node, "leaves": leaf_summary(row.node), "elapsed": row.elapsed, "rate": f"{rate:.2f}",
                 "expected_rate": f"{top:.2f}",
-                "severe": "0", "repeat": str(int(worse)), "suspect_nodes": suspects, "cluster_slow": str(int(cluster)),
+                "severe": "0", "repeat": str(int(worse)), "suspect_nodes": suspects, "check_error": check_error, "cluster_slow": str(int(cluster)),
                 "peer": name, "peer_job": ref_job, "peer_ref": src,
                 "workdir": row.workdir, "tags": tags_str(js.tags)})
             ctx.emit.notify(row.jobid, row.name, "SLOW",
@@ -272,14 +272,14 @@ def check_rate(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
             js.slow_at = now
         elif slow:
             ntags = tags + ["notify=urgent"] if severe else tags
-            suspects, checked = _suspects(str(cfg.get("slow_check")), jobid, int(cfg.get("check_timeout")))
+            suspects, checked, check_error = _suspects(str(cfg.get("slow_check")), jobid, int(cfg.get("check_timeout")))
             cluster = ctx.st.cluster_slow
             if not repeat and not cluster:
                 remember_slow_nodes(ctx.st, jobid, row.node, now, int(cfg.get("slow_memory")))
             if cluster:
                 checked += "; during a cluster-wide slowdown (CLUSTER_SLOW)"
             head = {"node": row.node, "leaves": leaf_summary(row.node), "elapsed": row.elapsed, "rate": rate_s, "expected_rate": expected,
-                    "severe": str(int(severe)), "repeat": str(int(repeat)), "suspect_nodes": suspects, "cluster_slow": str(int(cluster)), "log": log}
+                    "severe": str(int(severe)), "repeat": str(int(repeat)), "suspect_nodes": suspects, "check_error": check_error, "cluster_slow": str(int(cluster)), "log": log}
             tail = {"workdir": row.workdir, "tags": tags_str(tags)}
             announce(ctx, jobid, js, row.name, "SLOW", {**fields(*head.items()), **tail})
             ctx.emit.notify(jobid, row.name, "SLOW",
