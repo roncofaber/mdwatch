@@ -7,6 +7,7 @@ from .attention import epoch
 from .index import open_index
 from .jobs import TERMINAL, parse_tags
 from .journal import Journal
+from .slurm import topology
 
 _FIELDS = ("node", "layer", "partition", "recheck", "status", "reason")
 _EVIDENCE = frozenset({"SLOW", "NODE_FAIL"})
@@ -158,12 +159,26 @@ def report(cfg, index=None) -> dict:
     window = int(cfg.get("rate_warmup")) + int(cfg.get("rate_window"))
     found = analyze(index.records("job_event"), {e["node"] for e in entries}, fsutil.now(), days,
                     index.records("node_clear"), window, index.records("host_event"))
+    topo = topology()
+    for row in (*entries, *found["suspects"], *found["cleared"]):
+        row["leaf"], row["fabric"] = topo.get(row["node"], ("", ""))
+    size: dict[str, int] = {}
+    for leaf, _ in topo.values():
+        size[leaf] = size.get(leaf, 0) + 1
+    leaves: dict[str, list[str]] = {}
+    for row in (*entries, *found["suspects"]):
+        if row["leaf"]:
+            leaves.setdefault(row["leaf"], []).append(row["node"])
+    excl = {e["node"] for e in entries}
     return {
         "excluded": entries,
         "excluded_error": error,
         "suspects": found["suspects"],
         "cleared": found["cleared"],
         "suspect_days": days,
+        "leaves": [{"leaf": k, "size": size[k], "excluded": sum(n in excl for n in v),
+                    "suspects": sum(n not in excl for n in v), "nodes": v}
+                   for k, v in sorted(leaves.items(), key=lambda kv: (-len(kv[1]), kv[0])) if len(v) > 1],
     }
 
 

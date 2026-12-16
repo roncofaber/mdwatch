@@ -35,7 +35,7 @@ Usage:
                                       drops PENDING_TOO_LONG and SLOW repeats that bring nothing new (same
                                       reason, own jobs ahead and pend_check output; same severity) until the
                                       item resolves or for DUR (N hours, Nh or Nm)
-  mdwatch nodes [--json]              nodes on the exclusion list (MDWATCH_EXCLUDED_CMD, TSV lines
+  mdwatch nodes [--json|--markdown]   nodes on the exclusion list (MDWATCH_EXCLUDED_CMD, TSV lines
                                       NODE LAYER PARTITION RECHECK STATUS REASON) and suspect nodes named
                                       in SLOW or NODE_FAIL events of the last MDWATCH_SLOW_MEMORY days;
                                       a suspect clears when a later rate= job ran on it without SLOW and

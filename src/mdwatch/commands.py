@@ -327,7 +327,7 @@ def _table(rows: list[list[str]]) -> None:
 def cmd_nodes(cfg, args) -> int:
     from . import nodes
 
-    usage = "usage: mdwatch nodes [--json] | clear NODE... -m WHY [--by NAME]\n"
+    usage = "usage: mdwatch nodes [--json|--markdown] | clear NODE... -m WHY [--by NAME]\n"
     argv = list(args.args)
     if argv and argv[0] == "clear":
         rest = argv[1:]
@@ -345,31 +345,48 @@ def cmd_nodes(cfg, args) -> int:
             return 2
         return nodes.clear(cfg, rest, opts.get("--by") or str(cfg.get("user")), opts["-m"])
     rest, as_json = _split_json(argv)
-    if rest:
+    markdown = "--markdown" in rest
+    rest = [a for a in rest if a != "--markdown"]
+    if rest or (markdown and as_json):
         sys.stderr.write(usage)
         return 2
     rep = nodes.report(cfg, open_index(cfg))
     if as_json:
         print(json.dumps(rep))
         return 0
+    sections = [
+        ("excluded", ["NODE", "LEAF", "LAYER", "PARTITION", "RECHECK", "STATUS", "REASON"],
+         [[e["node"], e["leaf"], e["layer"], e["partition"], e["recheck"], e["status"], e["reason"]]
+          for e in rep["excluded"]]),
+        (f"suspects (SLOW or NODE_FAIL in the last {rep['suspect_days']} days)", ["NODE", "LEAF", "JOBS", "EVENTS", "LAST"],
+         [[s["node"], s["leaf"], ",".join(s["jobs"]), ",".join(s["states"]), s["last_ts"]] for s in rep["suspects"]]),
+        ("leaves with more than one excluded or suspect node", ["LEAF", "NODES", "EXCLUDED", "SUSPECTS", "LIST"],
+         [[g["leaf"], str(g["size"]), str(g["excluded"]), str(g["suspects"]), ",".join(g["nodes"])] for g in rep["leaves"]]),
+        ("cleared", ["NODE", "LEAF", "BY", "WHY", "WHEN"],
+         [[c["node"], c["leaf"], c["by"], c["why"], c["ts"]] for c in rep["cleared"]]),
+    ]
+    if markdown:
+        print(f"# Node report ({fsutil.iso(fsutil.now())})")
+        if rep["excluded_error"]:
+            print(f"\nWarning: {rep['excluded_error']}")
+        for title, head, rows in sections:
+            print(f"\n## {title[0].upper()}{title[1:]}\n")
+            if not rows:
+                print("None.")
+                continue
+            print("| " + " | ".join(head) + " |")
+            print("|" + "---|" * len(head))
+            for r in rows:
+                print("| " + " | ".join((c or "-").replace("|", "\\|") for c in r) + " |")
+        return 0
     if rep["excluded_error"]:
         print(f"warning: {rep['excluded_error']}")
-    print("excluded")
-    if rep["excluded"]:
-        _table([["NODE", "LAYER", "PARTITION", "RECHECK", "STATUS", "REASON"],
-                *[[e["node"], e["layer"], e["partition"], e["recheck"], e["status"], e["reason"]]
-                  for e in rep["excluded"]]])
-    else:
-        print("  none")
-    print(f"suspects (SLOW or NODE_FAIL in the last {rep['suspect_days']} days)")
-    if rep["suspects"]:
-        _table([["NODE", "JOBS", "EVENTS", "LAST"],
-                *[[s["node"], ",".join(s["jobs"]), ",".join(s["states"]), s["last_ts"]]
-                  for s in rep["suspects"]]])
-    else:
-        print("  none")
-    if rep["cleared"]:
-        print("cleared")
-        _table([["NODE", "BY", "WHY", "WHEN"],
-                *[[c["node"], c["by"], c["why"], c["ts"]] for c in rep["cleared"]]])
+    for title, head, rows in sections:
+        if not rows and title.startswith(("leaves", "cleared")):
+            continue
+        print(title)
+        if rows:
+            _table([head, *[[c or "-" for c in r] for r in rows]])
+        else:
+            print("  none")
     return 0
