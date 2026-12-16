@@ -45,6 +45,7 @@ A fabric verdict applies only to jobs on that fabric, never globally.
 | node (job down, peers and fabric fine) | SLOW naming the job's nodes, `cause=node` | nodes become suspects; optional automation below |
 | fabric or leaf (most jobs and the probe down there) | one FABRIC_SLOW with the switch name | SLOWs on it carry `cause=fabric`; no cancels or benches; pend_move stops moving jobs into it |
 | replica (down only against the fastest peer, not against itself) | none | - |
+| site (dips on several fabrics at once, with SLURM errors in `logs/slurm_errors.log` or a log that stops advancing) | one SITE_SLOW | SLOWs carry `cause=site`; no cancels, benches or moves |
 | unknown (too few jobs, no probe) | SLOW with `cause=unknown` | human decides |
 
 ## Benchmarks (`lrc-bench`)
