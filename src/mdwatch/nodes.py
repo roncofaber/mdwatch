@@ -107,7 +107,7 @@ def analyze(events: list[dict], excluded: set[str], now: int, days: int,
     for n, e in enumerate(events):
         if e.get("state") not in _EVIDENCE or epoch(str(e.get("ts", "")), now) < horizon:
             continue
-        if e.get("state") == "SLOW" and _cluster_wide(e, spells):
+        if e.get("state") == "SLOW" and (_cluster_wide(e, spells) or excluded.intersection(_names(e))):
             continue
         for node in _names(e):
             if node in excluded:
