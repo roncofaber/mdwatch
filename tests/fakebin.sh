@@ -9,10 +9,10 @@ make_fakebin() {
     mkdir -p "$bin"
     cat > "$bin/squeue" <<'SH'
 #!/usr/bin/env bash
-[[ -f "$FAKE_DIR/squeue_down" ]] && { echo "slurm_load_jobs error: Unable to contact slurm controller (connect failure)" >&2; exit 1; }
+[[ -f "$FAKE_DIR/squeue_down" || -f "$FAKE_DIR/squeue_down_${MDWATCH_HOSTNAME:-}" ]] && { echo "slurm_load_jobs error: Unable to contact slurm controller (connect failure)" >&2; exit 1; }
 [[ "$*" == *%Q* ]] && { cat "$FAKE_DIR/squeue_prio.txt" 2>/dev/null; exit 0; }
 [[ "$*" == *"%i|%Z"* ]] && { awk -F'|' '{ print $1 "|" $7 }' "$FAKE_DIR/squeue.txt" 2>/dev/null; exit 0; }
-cat "$FAKE_DIR/squeue.txt" 2>/dev/null
+cat "$FAKE_DIR/squeue.txt" 2>/dev/null || true
 SH
     cat > "$bin/sacct" <<'SH'
 #!/usr/bin/env bash

@@ -262,6 +262,20 @@ def _check_hosts(cfg: Config, st: CollectorState, emit: Emitter, now: int) -> No
             st.alerted_hosts.discard(h)
             emit.host_event(h, "HOST_BACK")
             emit.notify_host("HOST_BACK", f"mdwatch is running again on {h}")
+    failing = {p.name.removeprefix(".slurm-"): p for p in (cfg.home / "hosts").glob(".slurm-*")}
+    for h, path in failing.items():
+        key = f"slurm:{h}"
+        if key in st.alerted_hosts or now - beat_time(cfg.home / "hosts" / h) >= stale * 60:
+            continue
+        st.alerted_hosts.add(key)
+        why = path.read_text(errors="replace").strip().partition(" ")[2] if path.is_file() else ""
+        emit.host_event(h, "HOST_SLURM_DOWN")
+        emit.notify_host("HOST_SLURM_DOWN", f"SLURM commands fail on {h} ({why}); it gave up the lease. "
+                         f"Jobs are watched from {me}.")
+    for key in [k for k in st.alerted_hosts if k.startswith("slurm:") and k[6:] not in failing]:
+        st.alerted_hosts.discard(key)
+        emit.host_event(key[6:], "HOST_SLURM_OK")
+        emit.notify_host("HOST_SLURM_OK", f"SLURM commands work again on {key[6:]}")
 
 
 def _iec(n: int) -> str:
@@ -450,6 +464,17 @@ def run_pass(cfg: Config) -> int:
         print("another watch is running")
         return 0
     try:
+        marker = cfg.home / "hosts" / f".slurm-{host}"
+        error = slurm.reachable(cfg)
+        if error:
+            lease.release(cfg.home, host)
+            if not marker.exists():
+                fsutil.atomic_write(marker, f"{now} {error}\n")
+                warn_once(cfg, f"host {host}: SLURM commands fail ({error}); it does not take the lease until they work")
+            _log_slurm_failures(cfg)
+            print(f"SLURM unreachable from {host}: {error}")
+            return 0
+        marker.unlink(missing_ok=True)
         held = lease.acquire(cfg.home, host, now, 3 * int(cfg.get("interval")), float(cfg.get("lease_settle")))
         if held is None:
             current = lease.read_lease(cfg.home)
