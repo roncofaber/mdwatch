@@ -36,6 +36,12 @@ def _write(home: Path, lease: Lease) -> None:
     fsutil.atomic_write(_path(home), json.dumps(asdict(lease)) + "\n")
 
 
+def release(home: Path, host: str) -> None:
+    current = read_lease(home)
+    if current is not None and current.host == host and current.expires > 0:
+        _write(home, Lease(host, current.pid, current.epoch, 0))
+
+
 def acquire(home: Path, host: str, now: int, ttl: int, settle: float) -> Lease | None:
     current = read_lease(home)
     if current is not None and current.host == host:

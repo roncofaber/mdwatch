@@ -260,6 +260,20 @@ check "stale host reported once" "$("$MDWATCH" status | grep -c 'host login2: no
 MDWATCH_NOW=$((t0 + 120)) MDWATCH_HOSTNAME=login2 watch; MDWATCH_NOW=$((t0 + 180)) MDWATCH_HOSTNAME=login1 watch
 check "host back is reported" "$(grep -c 'running again on login2' "$FAKE_DIR/curl.log")" "1"
 
+# a host whose SLURM commands fail gives up the lease, another takes it and reports it once, and again when it works
+setup
+conf ntfy_topic t
+t0=$(date +%s)
+MDWATCH_NOW=$t0 MDWATCH_HOSTNAME=login1 watch
+touch "$FAKE_DIR/squeue_down_login1"
+MDWATCH_NOW=$((t0 + 60)) MDWATCH_HOSTNAME=login1 watch
+MDWATCH_NOW=$((t0 + 70)) MDWATCH_HOSTNAME=login2 watch; MDWATCH_NOW=$((t0 + 130)) MDWATCH_HOSTNAME=login2 watch
+check "a host failing SLURM releases the lease to another, which reports it once" \
+    "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["host"])' "$MDWATCH_HOME/lease") $(grep -c 'SLURM commands fail on login1 (exit 1: slurm_load_jobs error' "$FAKE_DIR/curl.log")" "login2 1"
+rm "$FAKE_DIR/squeue_down_login1"
+MDWATCH_NOW=$((t0 + 180)) MDWATCH_HOSTNAME=login1 watch; MDWATCH_NOW=$((t0 + 190)) MDWATCH_HOSTNAME=login2 watch
+check "SLURM working again is reported" "$(grep -c 'SLURM commands work again on login1' "$FAKE_DIR/curl.log")" "1"
+
 # subcommand --help prints the usage instead of running the subcommand
 setup
 check "subcommand --help prints usage" "$("$MDWATCH" events --help 2>&1 | head -n 1) $("$MDWATCH" watch --help >/dev/null; ls "$MDWATCH_HOME/events" 2>/dev/null | wc -l)" "mdwatch - SLURM job event watcher with a local hook system. 0"

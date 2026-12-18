@@ -128,6 +128,14 @@ def _lines(out: str | None) -> list[str]:
     return [ln for ln in (out or "").splitlines() if ln]
 
 
+def reachable(cfg: Config) -> str:
+    """Empty when squeue answers, else the error of the failed call."""
+    before = len(FAILURES)
+    if _run(["squeue", *_cluster_args(cfg), "-h", "-u", str(cfg.get("user")), "-o", "%i"]) is not None:
+        return ""
+    return FAILURES[-1][2] if len(FAILURES) > before else "squeue failed"
+
+
 def _squeue(cfg: Config, *args: str) -> list[str]:
     return _lines(_run(["squeue", *_cluster_args(cfg), "-u", str(cfg.get("user")), "-h", *args]))
 
