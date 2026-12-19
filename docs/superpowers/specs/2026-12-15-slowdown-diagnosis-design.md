@@ -13,6 +13,9 @@ On 2026-12-14/15 the CIWE campaign lost days of 6-node MD to slowdowns that mdwa
 | Restart write inside a 20-min window | False SLOW, 63 vs 77 | Single-window decision (fixed in 0.27.2, `slow_windows=2`) |
 | ib-etna spell: 5 of 5 etna/bigmem jobs 4-25% down, lr6 unchanged | No CLUSTER_SLOW | Old rule: 3 jobs >15% on 2 partitions. The per-fabric 8% share rule (0.28.0) fired but was too close to noise and was reverted |
 | r3 on lr6 flagged during the etna spell | `cluster_slow=1` on an lr6 job; 89.5 vs r2's 110.7 | Spell flag is global; peer reference is the fastest replica, ignoring each replica's own healthy rate (r3 runs 97-106) |
+| lr6 spell 2026-12-18 15:30 PST: 3 of 4 tagged lr6 jobs on separate node sets down 10-15% together (two on leaf ib-lr6-17, one on other leaves), the fourth flat | Three peer SLOWs in 40 min against -1.0 V's best (112.5), no CLUSTER_SLOW | 15% drop and 2-partition rule; fastest-replica reference. A fabric verdict should have fired and excused the three SLOWs |
+| n0322.lr6 | Pairs with partners on its own leaf at 73%, one pair at full speed 22 s earlier | Single-node bench cannot see it; same-leaf slow partners mean a node fault (adapter, cable or port), not a leaf fault |
+| 28947924 stall at 54.9M on 2026-12-16 | Nodes bench clean; same window as an r2 dip on lr6 and a controller contact error | Site cause: shared storage or controller |
 | c40 anneal nodes | Not one bad node: contention within leaf ib-etna-12 plus maybe a flaky adapter | No leaf or fabric information anywhere |
 
 Today a human (lawrencium) does the diagnosis by hand: hold, cancel, pair-bench, exclude, release. It works but costs a segment restart each time, and about 1 in 6 tested etna nodes was bad.
