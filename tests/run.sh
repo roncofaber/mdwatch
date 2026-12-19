@@ -317,21 +317,26 @@ printf '%s\n' "605|RUNNING|again|n2,n1|1:00|4:00:00|$T/w|None||(null)" "606|RUNN
 watch
 check "a job starting on a SLOW job's nodes is flagged" "$(python3 -c 'import json,sys; print([json.load(open(f)).get("slow_nodes_of", "") for f in sys.argv[1:]])' "$MDWATCH_HOME"/events/*_60[56]_STARTED.json)" "['600', '']"
 
-# CLUSTER_SLOW: rated jobs on several partitions dropping below their workdir baseline at once; their SLOWs are not node evidence
+# CLUSTER_SLOW: most measured jobs on one fabric drop below their healthy rate at once; scoped to the leaf they share
 setup
 conf ntfy_topic t; conf rate_baseline 1; conf slow_windows 1
-mkdir -p "$T/a" "$T/b" "$T/c"
-for d in a b c; do lmplog "$T/$d/log.lammps" 1000; done
+printf '%s\n' "SwitchName=ib-etna-1 Level=0 Nodes=n1,n2,n3" "SwitchName=ib-etna-2 Level=0 Nodes=n5" \
+    "SwitchName=ib-lr6-1 Level=0 Nodes=n4" "SwitchName=ib-etna Level=1 Nodes=n1,n2,n3,n5" \
+    "SwitchName=ib-lr6 Level=1 Nodes=n4" > "$FAKE_DIR/topology.txt"
+mkdir -p "$T/a" "$T/b" "$T/c" "$T/d" "$T/e"
+for d in a b c d e; do lmplog "$T/$d/log.lammps" 1000; done
 printf '%s\n' "640|RUNNING|a|n1|30:00|4:00:00|$T/a|None||mdwatch:rate=25|etna" \
-    "641|RUNNING|b|n2|30:00|4:00:00|$T/b|None||mdwatch:rate=10|lr6" \
-    "642|RUNNING|c|n3|30:00|4:00:00|$T/c|None||mdwatch:rate=10|etna" > "$FAKE_DIR/squeue.txt"
+    "641|RUNNING|b|n2|30:00|4:00:00|$T/b|None||mdwatch:rate=10|etna_bigmem" \
+    "642|RUNNING|c|n3|30:00|4:00:00|$T/c|None||mdwatch:rate=10|etna" \
+    "643|RUNNING|d|n4|30:00|4:00:00|$T/d|None||mdwatch:rate=10|lr6" \
+    "644|RUNNING|e|n5|30:00|4:00:00|$T/e|None||mdwatch:rate=10|etna" > "$FAKE_DIR/squeue.txt"
 watch; tick
-for d in a b c; do lmplog "$T/$d/log.lammps" 31000; done; watch; tick
-for d in a b c; do lmplog "$T/$d/log.lammps" 52000; done; watch
-check "CLUSTER_SLOW opens one attention item and pushes" "$("$MDWATCH" attention | grep -c 'cluster:CLUSTER_SLOW') $(grep -c 'jobs on 2 partitions run more than 15% below' "$FAKE_DIR/curl.log") $(events)" \
-    "1 1 640_SLOW 640_STARTED 641_STARTED 642_STARTED "
-check "a SLOW during CLUSTER_SLOW names no node suspect" "$("$MDWATCH" nodes --json | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["suspects"]))')" "0"
-tick; for d in a b c; do lmplog "$T/$d/log.lammps" 82000; done; watch
+for d in a b c d e; do lmplog "$T/$d/log.lammps" 31000; done; watch; tick
+for d in a b c; do lmplog "$T/$d/log.lammps" 52000; done; for d in d e; do lmplog "$T/$d/log.lammps" 61000; done; watch
+check "CLUSTER_SLOW names the shared leaf of the slowed jobs, opens one attention item and pushes" "$("$MDWATCH" attention | grep -c 'cluster:CLUSTER_SLOW') $(grep -c '3 of 4 measured jobs on leaf ib-etna-1 of ib-etna run more than 8% below' "$FAKE_DIR/curl.log") $(events)" \
+    "1 1 640_SLOW 640_STARTED 641_STARTED 642_STARTED 643_STARTED 644_STARTED "
+check "a SLOW on a slow fabric carries cause=fabric and names no node suspect" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["cause"], e["cluster_slow"])' "$MDWATCH_HOME"/events/*_640_SLOW.json) $("$MDWATCH" nodes --json | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["suspects"]))')" "fabric 1 0"
+tick; for d in a b c; do lmplog "$T/$d/log.lammps" 82000; done; for d in d e; do lmplog "$T/$d/log.lammps" 91000; done; watch
 check "CLUSTER_RECOVERED closes the item" "$("$MDWATCH" attention | grep -c 'cluster:CLUSTER_SLOW') $(grep -c 'Title: mdwatch: CLUSTER_RECOVERED' "$FAKE_DIR/curl.log")" "0 1"
 
 # peer=: a job slow from its first sample, against a faster job with the same peer tag on the same partition
