@@ -79,8 +79,8 @@ def _healthy_job(node: str, after: int, events: list[dict], by_job: dict[str, li
 
 
 def _cluster_wide(e: dict, spells: list[tuple[str, str | None, set[str]]]) -> bool:
-    ts, jobid = str(e.get("ts", "")), str(e.get("jobid"))
-    return any(jobid in jobs or (start <= ts and (end is None or ts <= end)) for start, end, jobs in spells)
+    jobid = str(e.get("jobid"))
+    return str(e.get("cluster_slow")) == "1" or any(jobid in jobs for _, _, jobs in spells)
 
 
 def cluster_spells(host_events: list[dict]) -> list[tuple[str, str | None, set[str]]]:

@@ -39,6 +39,7 @@ class Ctx:
     checked: bool = False
     holds: dict[str, dict] = field(default_factory=dict)
     queue: list[QueueRow] = field(default_factory=list)
+    later: list = field(default_factory=list)
 
     def new_job(self) -> None:
         self.checked = False
@@ -161,6 +162,14 @@ def check_move(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
     if now - js.move_since < int(cfg.get("pend_move_after")) * 60 or (js.move_at is not None and now - js.move_at < every):
         return
     js.move_at = now
+    if ctx.st.cluster_slow:
+        from .slurm import partition_fabrics
+
+        slow = set(ctx.st.cluster_slow)
+        keep = [p for p in allowed.split(":") if not (partition_fabrics(p) and partition_fabrics(p) <= slow)]
+        if not keep:
+            return
+        allowed = ":".join(keep)
     if js.moved is not None and "movefail" not in js.flags:
         src, dst, at = js.moved
         announce(ctx, jobid, js, row.name, "MOVE_DID_NOT_START", {

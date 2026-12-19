@@ -72,7 +72,8 @@ class CollectorState:
     last_poll: str | None = None
     slow_nodesets: list[tuple[int, str, list[str]]] = field(default_factory=list)
     alerted_hosts: set[str] = field(default_factory=set)
-    cluster_slow: bool = False
+    cluster_slow: list[str] = field(default_factory=list)
+    fabric_low: dict[str, list[int]] = field(default_factory=dict)
     baselines: dict[str, dict] = field(default_factory=dict)
     peer_rates: dict[str, list] = field(default_factory=dict)
 
@@ -106,8 +107,9 @@ def _from_json(data: dict) -> CollectorState:
         last_poll=data.get("last_poll"),
         slow_nodesets=[(int(t), str(j), [str(n) for n in nodes]) for t, j, nodes in data.get("slow_nodesets", [])],
         alerted_hosts={str(h) for h in data.get("alerted_hosts", [])},
-        cluster_slow=bool(data.get("cluster_slow", False)),
-        baselines={str(w): {"rates": [float(x) for x in b["rates"]], "seen": int(b["seen"])}
+        cluster_slow=[str(f) for f in data["cluster_slow"]] if isinstance(data.get("cluster_slow"), list) else [],
+        fabric_low={str(k): [int(v[0]), int(v[1])] for k, v in data.get("fabric_low", {}).items()},
+        baselines={str(w): {"rates": [float(x) for x in b["rates"]], "seen": int(b["seen"]), "peer": str(b.get("peer", ""))}
                    for w, b in data.get("baselines", {}).items()},
         peer_rates={str(k): [float(v[0]), int(v[1]), str(v[2])] for k, v in data.get("peer_rates", {}).items()},
     )
@@ -189,6 +191,7 @@ def save_state(home: Path, st: CollectorState) -> None:
         "slow_nodesets": st.slow_nodesets,
         "alerted_hosts": sorted(st.alerted_hosts),
         "cluster_slow": st.cluster_slow,
+        "fabric_low": st.fabric_low,
         "baselines": st.baselines,
         "peer_rates": st.peer_rates,
     }
@@ -426,9 +429,9 @@ def _prune(cfg: Config, st: CollectorState, now: int) -> None:
     for jobid in [j for j, js in st.jobs.items() if now - js.time > keep]:
         del st.jobs[jobid]
         (cfg.home / "intent" / jobid).unlink(missing_ok=True)
-    for workdir in [w for w, b in st.baselines.items() if now - b["seen"] > keep]:
-        del st.baselines[workdir]
     memory = now - int(cfg.get("slow_memory")) * 86400
+    for workdir in [w for w, b in st.baselines.items() if b["seen"] < memory]:
+        del st.baselines[workdir]
     for key in [k for k, v in st.peer_rates.items() if v[1] < memory]:
         del st.peer_rates[key]
     cutoff = now - int(cfg.get("event_days")) * 86400
@@ -490,6 +493,8 @@ def run_pass(cfg: Config) -> int:
             seen: set[str] = set()
             _handle_queue(ctx, seen)
             _guarded(ctx, "cluster", check_cluster, ctx)
+            for jobid, fn in ctx.later:
+                _guarded(ctx, jobid, fn)
             _guarded(ctx, "peers", check_peers, ctx)
             _finish_jobs(ctx, _gone_jobs(cfg, st, seen, now), seen)
             _prune(cfg, st, now)

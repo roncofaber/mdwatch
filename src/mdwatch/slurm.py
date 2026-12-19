@@ -277,6 +277,31 @@ def topology() -> dict[str, tuple[str, str]]:
     return {n: (leaf.get(n, ""), s) for n, (_, s) in top.items()}
 
 
+def fabric_of(nodelist: str, partition: str) -> str:
+    """The fabric of a job's first node, else its partition."""
+    if nodelist and nodelist != "(null)":
+        nodes = expand_nodes(nodelist)
+        if nodes and nodes[0] in topology():
+            return topology()[nodes[0]][1]
+    return partition
+
+
+def leaves_of(nodelist: str) -> set[str]:
+    if not nodelist or nodelist == "(null)":
+        return set()
+    topo = topology()
+    return {topo[n][0] for n in expand_nodes(nodelist) if n in topo and topo[n][0]}
+
+
+@functools.cache
+def partition_fabrics(partition: str) -> frozenset[str]:
+    """Fabrics of a partition's nodes; empty when unknown."""
+    out = _run(["sinfo", "-h", "-p", partition, "-o", "%N"], log=False)
+    topo = topology()
+    nodes = [n for line in _lines(out) for n in expand_nodes(line.strip())]
+    return frozenset(topo[n][1] for n in nodes if n in topo)
+
+
 def leaf_summary(nodelist: str) -> str:
     """'LEAF:COUNT,...' for a node list, most nodes first; empty without topology."""
     if not nodelist or nodelist == "(null)":
@@ -290,9 +315,14 @@ def leaf_summary(nodelist: str) -> str:
 
 
 def expand_nodes(nodelist: str) -> list[str]:
+    return list(_expand(nodelist))
+
+
+@functools.cache
+def _expand(nodelist: str) -> tuple[str, ...]:
     out = _run(["scontrol", "show", "hostnames", nodelist])
     names = out.split("\n") if out and out.strip() else nodelist.split(",")
-    return sorted({n for n in names if n})
+    return tuple(sorted({n for n in names if n}))
 
 
 def scancel(cfg: Config, ids: list[str]) -> bool:
