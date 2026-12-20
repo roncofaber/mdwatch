@@ -124,9 +124,12 @@ def _measured(ctx: Ctx) -> list[tuple[QueueRow, float, float]]:
     return out
 
 
-def cause_of(ctx: Ctx, row: QueueRow) -> str:
-    """site or fabric when the job's fabric is in a slow spell; node when the other measured jobs on its fabric run
-    at their healthy rate; else unknown."""
+def cause_of(ctx: Ctx, row: QueueRow, suspects: str = "") -> str:
+    """node when slow_check names suspects (they explain the job even during a spell, so moving it helps); site or
+    fabric when the job's fabric is in a slow spell; node when the other measured jobs on its fabric run at their
+    healthy rate; else unknown."""
+    if suspects:
+        return "node"
     fab = fabric_of(row.node, row.partition)
     if fab in ctx.st.cluster_slow:
         return "site" if len(ctx.st.cluster_slow) > 1 else "fabric"
@@ -296,7 +299,7 @@ def check_peers(ctx: Ctx) -> None:
                 continue
             ctx.check_lease()
             suspects, checked, check_error = _suspects(str(cfg.get("slow_check")), row.jobid, int(cfg.get("check_timeout")))
-            cause = cause_of(ctx, row)
+            cause = cause_of(ctx, row, suspects)
             cluster = cause in ("fabric", "site")
             if not cluster:
                 remember_slow_nodes(st, row.jobid, row.node, now, int(cfg.get("slow_memory")))
@@ -386,7 +389,7 @@ def check_rate(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
         elif slow:
             ntags = tags + ["notify=urgent"] if severe else tags
             suspects, checked, check_error = _suspects(str(cfg.get("slow_check")), jobid, int(cfg.get("check_timeout")))
-            cause = cause_of(ctx, row)
+            cause = cause_of(ctx, row, suspects)
             cluster = cause in ("fabric", "site")
             if not repeat and not cluster:
                 remember_slow_nodes(ctx.st, jobid, row.node, now, int(cfg.get("slow_memory")))
