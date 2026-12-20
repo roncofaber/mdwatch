@@ -307,6 +307,7 @@ f=$(ls "$MDWATCH_HOME"/events/*600_SLOW.json)
 check "SLOW carries nodes and rates" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(e["node"], e["expected_rate"], float(e["rate"]) < 1, e["severe"])' "$f")" "n1,n2 10 True 1"
 check "a severe SLOW pushes at urgent priority" "$(grep -c 'Priority: 5' "$FAKE_DIR/curl.log")" "1"
 check "SLOW names the suspects from MDWATCH_SLOW_CHECK" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["suspect_nodes"])' "$f") $(grep -c 'suspects: n2 SLOW_CLOCK' "$FAKE_DIR/curl.log")" "n2 SLOW_CLOCK 799MHz job 600 1"
+check "a SLOW whose node check names suspects has cause=node" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["cause"])' "$f")" "node"
 tick; lmplog "$T/w/log.lammps" 2100
 watch
 check "SLOW does not repeat within MDWATCH_SLOW_REPEAT" "$(events)" "600_SLOW 600_STARTED 601_STARTED 602_STARTED "
