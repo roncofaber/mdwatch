@@ -23,3 +23,11 @@ def test_replica_held_to_its_own_healthy_rate_and_a_slow_start_to_the_slowest_re
     for _ in range(3):
         learn_rate(cfg, st, "/new", "lr6", "x", 60.0, 0)
     assert _healthy_reference(cfg, st, "x", "lr6", row("/new"))[0] == 100.0
+
+
+def test_rate_tag_per_partition():
+    from mdwatch.rate import rate_for
+
+    tags = ["rate=lr6:100/etna:70"]
+    assert [rate_for(tags, p) for p in ("lr6", "etna", "etna_c40")] == ["100", "70", ""]
+    assert rate_for(["rate=90"], "etna") == "90"
