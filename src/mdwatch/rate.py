@@ -26,6 +26,18 @@ _KV = re.compile(r"[a-z][a-z0-9_]*=")
 _NUM = re.compile(r"[0-9]+(\.[0-9]+)?")
 
 
+def rate_for(tags: list[str], partition: str) -> str:
+    """The rate= value for PARTITION: a plain number holds everywhere; PART:N/PART:N... holds only on those."""
+    value = tag_value(tags, "rate")
+    if ":" not in value:
+        return value
+    for item in value.split("/"):
+        part, _, n = item.partition(":")
+        if part == partition:
+            return n
+    return ""
+
+
 def job_probe(tags: list[str]) -> str:
     p = tag_value(tags, "probe")
     if not p and (tag_set(tags, "lammps") or tag_set(tags, "target") or tag_value(tags, "rate")
@@ -329,7 +341,7 @@ def check_peers(ctx: Ctx) -> None:
 
 def check_rate(ctx: Ctx, row: QueueRow, js: "JobState") -> None:
     cfg, now, tags, flags, jobid = ctx.cfg, ctx.now, js.tags, js.flags, row.jobid
-    expected = tag_value(tags, "rate")
+    expected = rate_for(tags, row.partition)
     slow_repeat = float(cfg.get("slow_repeat"))
     want_slow = bool(_NUM.fullmatch(expected)) and (
         js.slow_at is None or (slow_repeat > 0 and now - js.slow_at >= slow_repeat * 3600))
