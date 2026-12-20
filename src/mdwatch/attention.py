@@ -93,9 +93,16 @@ def items(events: list[dict], acks: list[dict], now: int, timeout_min: int, days
             if not downs:
                 continue
             item_id = f"cluster:{state}" if state == "CLUSTER_SLOW" else f"host:{name}:{state}"
+            ends = [pos[str(e["id"])] for e in hevs if e.get("state") == end]
+            last_end = max(ends, default=-1)
+            current = [e for e in downs if pos[str(e["id"])] > last_end]
+            if current:
+                downs = current
+            else:
+                before = max((p for p in ends if p < pos[str(downs[-1]["id"])]), default=-1)
+                downs = [e for e in downs if pos[str(e["id"])] > before]
             closed_by = _closing_ack(acks, item_id, downs, pos)
-            if closed_by is None and any(
-                    e.get("state") == end and pos[str(e["id"])] > pos[str(downs[-1]["id"])] for e in hevs):
+            if closed_by is None and not current:
                 closed_by = {"event": end}
             out.append(_item(item_id, None, state, downs, str(downs[-1].get("jobs", name)) if state ==
                              "CLUSTER_SLOW" else name, "", closed_by, acks, now, timeout_min, pos))

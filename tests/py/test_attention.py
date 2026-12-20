@@ -86,6 +86,9 @@ def test_host_down_resolved_by_back():
     assert i["id"] == "host:h:HOST_DOWN" and i["open"]
     [i] = listed([], host_events=[down, back], include_closed=True)
     assert i["closed_by"] == {"event": "HOST_BACK"}
+    again = {"id": "c", "ts": iso(T0 + 50), "host_name": "h", "state": "HOST_DOWN"}
+    [i] = listed([], host_events=[down, back, again])
+    assert i["open"] and i["first_ts"] == iso(T0 + 50) and i["count"] == 1
 
 
 def test_ack_cli(run, home, journal):
